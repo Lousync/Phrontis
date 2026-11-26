@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
-import { Sparkles, X, Loader2, Bot, Brain, FileText, Plus, Trash2, BookOpen, Compass, CalendarClock, PenLine, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, ArrowUp, ArrowDown, ArrowRight, Folder, FolderOpen, Search, Settings2, User, Eye, FileOutput, Copy, RotateCcw, ScrollText, Image as ImageIcon, ImagePlus, Quote, Info, Paperclip, ClipboardList, GitBranch, RefreshCw, Check, MessagesSquare, Star, Repeat, Layers, Play, CircleCheck, Inbox } from 'lucide-react'
+import { Sparkles, X, Loader2, Bot, Brain, FileText, Plus, Trash2, BookOpen, Compass, CalendarClock, PenLine, ChevronLeft, ChevronRight, ChevronDown, ArrowLeft, ArrowUp, ArrowDown, ArrowRight, Folder, FolderOpen, Focus, Search, Settings2, User, Eye, FileOutput, Copy, RotateCcw, ScrollText, Image as ImageIcon, ImagePlus, Quote, Info, Paperclip, ClipboardList, GitBranch, RefreshCw, Check, MessagesSquare, Star, Repeat, Layers, Play, CircleCheck, Inbox } from 'lucide-react'
 import {
   agentSessions, agentMessages, agentDeleteSession,
   agentChat, agentAbortSession, onAgentStep, llmGetUsage, getSettingRaw, setSettingRaw, llmReasoningCapable, llmVisionChatCapable, aiToolsListSkills, agentListSideLanes, agentResume,
@@ -584,6 +584,17 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
   /** 资源管理器刷新（v3.2.0 条目④） */
   const [treeRefreshSeq, setTreeRefreshSeq] = useState(0)
   const [treeRefreshing, setTreeRefreshing] = useState(false)
+  /** 树刷新统一入口（2026-11-26）：资源管理器 / 对话文件夹树 / 课程聚焦树三处共用，
+   *  避免同一段 workspaceRefreshVault 逻辑抄三份。 */
+  const refreshExplorerTree = useCallback(() => {
+    if (treeRefreshing) return
+    setTreeRefreshing(true)
+    setTreeRefreshSeq(n => n + 1)
+    void workspaceRefreshVault()
+      .then(r => { if (r.error) showToast({ type: 'error', message: r.error }) })
+      .catch(() => {})
+      .finally(() => setTreeRefreshing(false))
+  }, [treeRefreshing])
   /** 左栏「会话」三层树：章的展开态（本地记忆，与分区折叠分开存） */
   const [collapsedChap, setCollapsedChap] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem('aiTeach.rail.chapCollapsed') || '{}') } catch { return {} } })
   const toggleChap = useCallback((id: string) => setCollapsedChap(prev => {
@@ -758,6 +769,13 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
   /** 该会话文件夹相对 `aiTeachRoot` 的子路径（由 aiTeachSessionFolder 的仓库相对路径去掉前缀；
    *  '' = 文件夹就是产物根本身；null = 尚未解析出来） */
   const [tutorTreeSubRel, setTutorTreeSubRel] = useState<string | null>(null)
+  /* ---------- 课程模式「只看当前对话的文件夹」（2026-11-26）----------
+     资源管理器分区头的「聚焦」入口 → 左栏整体切成当前对话的落盘文件夹树；
+     返回恢复「课程 + 资源管理器」（普通态用 display:none 保挂载），段 / 复习 / 助手切换时自动跟随。
+     `focusFolderSubRel` = 相对 aiTeachRoot 的子路径；null = 尚未解析 / 没有文件夹。 */
+  const [focusTreeOn, setFocusTreeOn] = useState(false)
+  const [focusFolderSubRel, setFocusFolderSubRel] = useState<string | null>(null)
+  const [focusFolderResolving, setFocusFolderResolving] = useState(false)
   /** 本轮辅导方式（`auto` 只在渲染层存在；发送后回 auto） */
   const [tutorMode, setTutorMode] = useState<TutorUiMode>('auto')
   /** 当前阅读上下文（R 段发布：PDF 当前页 / EPUB 当前章节）；资料 chip 与自动路由共用 */
@@ -942,6 +960,21 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
   const tutorTreeOpenExternal = useCallback((rel: string) => {
     window.dispatchEvent(new CustomEvent('kb-open-note', { detail: { relPath: `${tutorTreeBase}/${rel}`, from: 'aiTeaching' } }))
   }, [tutorTreeBase])
+  /* 课程模式聚焦树（2026-11-26）：与对话模式同一套 AiTeachFileTree，根换成当前对话的文件夹。 */
+  const focusTreeBase = focusFolderSubRel ? `${aiTeachRoot}/${focusFolderSubRel}` : aiTeachRoot
+  const focusTreeActiveRel = useMemo(() => {
+    if (!viewerActiveRel || focusFolderSubRel === null) return null
+    const prefix = `${focusTreeBase}/`
+    return viewerActiveRel.startsWith(prefix) ? viewerActiveRel.slice(prefix.length) : null
+  }, [viewerActiveRel, focusFolderSubRel, focusTreeBase])
+  const focusTreeOpenArt = useCallback((rel: string) => { void openViewerFile(`${focusTreeBase}/${rel}`) }, [openViewerFile, focusTreeBase])
+  const focusTreeOpenExternal = useCallback((rel: string) => {
+    window.dispatchEvent(new CustomEvent('kb-open-note', { detail: { relPath: `${focusTreeBase}/${rel}`, from: 'aiTeaching' } }))
+  }, [focusTreeBase])
+  /** 聚焦树标题旁的来源标签：本段 / 复习 / 助手 / 对话 */
+  const focusKindLabel = activeId === activeSegmentSid ? '本段'
+    : (courseReviewChapter && courseState?.reviews?.[courseReviewChapter]?.sessionId === activeId) ? '复习'
+      : activeId === assistantSid ? '助手' : '对话'
   /**
    * v3.1.2 条目11 P4：**已升格支线**（lane==='main' 且带 parentSessionId）跟随父行缩进。
    * 支线本身不分配工作区，故从**全量** sessions 里按父行归属；父行不在当前工作区视图时不出现（旧行为）。
@@ -1246,6 +1279,33 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
     setTutorTreeSid(null); setTutorTreeSubRel(null)
   }, [tutorSessions, tutorTreeSid])
 
+  /* 课程模式聚焦树跟随当前对话（2026-11-26）：段 / 复习 / 助手之间切换时重新解析文件夹；
+     首条消息后标题改名 → 文件夹跟着改名，也靠 activeTitle 触发重解析。
+     没有文件夹时不自动退出，树体给「本段文件夹尚未创建」空态（不打断当前浏览）。 */
+  useEffect(() => {
+    if (!focusTreeOn || !activeId) {
+      setFocusFolderSubRel(null)
+      setFocusFolderResolving(false)
+      return
+    }
+    let alive = true
+    setFocusFolderResolving(true)
+    void aiTeachSessionFolder(activeId)
+      .then((r) => {
+        if (!alive) return
+        const rel = r?.ok ? (r.relPath ?? null) : null
+        const prefix = `${aiTeachRoot}/`
+        const sub = rel ? (rel === aiTeachRoot ? '' : rel.startsWith(prefix) ? rel.slice(prefix.length) : null) : null
+        setFocusFolderSubRel(sub)
+      })
+      .catch(() => { if (alive) setFocusFolderSubRel(null) })
+      .finally(() => { if (alive) setFocusFolderResolving(false) })
+    return () => { alive = false }
+  }, [focusTreeOn, activeId, activeTitle, aiTeachRoot])
+
+  /* 离开工作区 / 进入对话模式 → 退出聚焦态：回到选择页再进来应恢复原布局 */
+  useEffect(() => { setFocusTreeOn(false); setFocusFolderSubRel(null) }, [activeWs, tutorActive])
+
 
   /** 右栏支线中心「引用到主线」：把支线末条 AI 回答作为引用胶囊放进主线输入框（不自动发送） */
   const quoteFromLane = useCallback((text: string) => {
@@ -1406,6 +1466,21 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
     setTutorTreeSid(sid)
     if (activeIdRef.current !== sid) await openSession(sid, title)
   }, [aiTeachRoot, openSession])
+
+  /** 课程模式资源管理器头部的「聚焦」入口：打开 / 收起当前对话的文件夹树。
+   *  没有落盘文件夹（新对话还没发消息）只提示、不切换；进入后由 effect 跟随对话切换。 */
+  const toggleFocusTree = useCallback(async () => {
+    if (focusTreeOn) { setFocusTreeOn(false); return }
+    const sid = activeIdRef.current
+    if (!sid) { showToast({ type: 'info', message: '本段文件夹尚未创建' }); return }
+    const r = await aiTeachSessionFolder(sid).catch(() => null)
+    const rel = r?.ok ? (r.relPath ?? null) : null
+    const prefix = `${aiTeachRoot}/`
+    const sub = rel ? (rel === aiTeachRoot ? '' : rel.startsWith(prefix) ? rel.slice(prefix.length) : null) : null
+    if (sub === null) { showToast({ type: 'info', message: '本段文件夹尚未创建' }); return }
+    setFocusFolderSubRel(sub)
+    setFocusTreeOn(true)
+  }, [focusTreeOn, aiTeachRoot])
 
   /**
    * 一次 Agent 运行的共同收尾（发送 / 续跑共用）：
@@ -3632,15 +3707,7 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
                 <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-[var(--text-primary)]"
                   data-tip={`${aiTeachRoot}/${tutorTreeSubRel}`}>{tutorTreeTitle || '未命名对话'}</span>
                 <button type="button"
-                  onClick={() => {
-                    if (treeRefreshing) return
-                    setTreeRefreshing(true)
-                    setTreeRefreshSeq(n => n + 1)
-                    void workspaceRefreshVault()
-                      .then(r => { if (r.error) showToast({ type: 'error', message: r.error }) })
-                      .catch(() => {})
-                      .finally(() => setTreeRefreshing(false))
-                  }}
+                  onClick={refreshExplorerTree}
                   disabled={treeRefreshing}
                   data-tip="刷新文件树" aria-label="刷新文件树"
                   className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50">
@@ -3667,6 +3734,10 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
           )}
           </div>
           ) : (
+          /* 课程模式两态：普通（课程 + 资源管理器）/ 聚焦（只看当前对话的文件夹）。
+             普通态用 display:none 保挂载，返回后滚动 / 展开 / 折叠状态原样保留。 */
+          <div className="flex flex-1 min-h-0 flex-col">
+          <div className={`flex flex-1 min-h-0 flex-col ${focusTreeOn ? 'hidden' : 'kb-view-fade'}`} data-wb="aiTeachWorkspaceRail">
           <>
           {/* v3.1.2（开发负责人 2026-09-14）：会话列表区回归，与资源管理器「分区并列共存」——
               形态 A：会话（上，限高可折叠）+ 资源管理器（中，撑满剩余）。
@@ -3709,6 +3780,13 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
           <SectionHead open={!collapsedSec.explorer} title="资源管理器" onToggle={() => toggleSec('explorer')}
             right={(
               <>
+              {/* 2026-11-26：聚焦入口 —— 左栏整体切成当前对话的落盘文件夹树，返回恢复本分区。
+                  图标用 Focus（靶心）；没有文件夹时只提示不切换。 */}
+              <button onClick={() => void toggleFocusTree()} data-tip="只看当前对话的文件夹" aria-label="只看当前对话的文件夹"
+                data-wb="aiTeachFocusEntry"
+                className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] transition-colors">
+                <Focus size={12} />
+              </button>
               {/* P4 D2：素材从右栏搬到这里 —— 「文件 / 素材」同层分段，不新增左栏轨道 */}
               <button onClick={() => setExplorerSeg('files')} data-tip="文件：课程目录与产物" aria-label="文件：课程目录与产物"
                 className={`rounded p-0.5 transition-colors ${explorerSeg === 'files' ? 'text-[var(--accent)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`}>
@@ -3721,15 +3799,7 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
               {/* v3.2.0 条目 ④：与编辑器侧同语义的手动刷新（口径 b 全量：树重扫 + 知识索引/图谱失效
                  + 归档清单 prune）。打开中的文件页签由查看器自己订阅外部变更并重读 */}
               <button
-                onClick={() => {
-                  if (treeRefreshing) return
-                  setTreeRefreshing(true)
-                  setTreeRefreshSeq(n => n + 1)
-                  void workspaceRefreshVault()
-                    .then(r => { if (r.error) showToast({ type: 'error', message: r.error }) })
-                    .catch(() => {})
-                    .finally(() => setTreeRefreshing(false))
-                }}
+                onClick={refreshExplorerTree}
                 disabled={treeRefreshing}
                 data-tip="刷新资源管理器" aria-label="刷新资源管理器"
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50"
@@ -3781,6 +3851,50 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
           </div>
           </div>
           </>
+          </div>
+          {/* 聚焦态（懒挂载）：树根 = 当前对话自己的落盘文件夹（段 = 第N章/段N，
+              复习 = 章末复习，助手 = 课程助手）。返回箭头恢复上面的普通态。 */}
+          {focusTreeOn && (
+            <div className="flex flex-1 min-h-0 flex-col kb-view-in" data-wb="aiTeachFocusTree">
+              <div className="shrink-0 flex h-[34px] items-center gap-0.5 border-b border-[var(--border-color)] px-1 select-none">
+                <button type="button" onClick={() => setFocusTreeOn(false)}
+                  data-tip="返回课程与资源管理器" aria-label="返回课程与资源管理器" data-wb="aiTeachFocusTreeBack"
+                  className="shrink-0 rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors">
+                  <ArrowLeft size={11} />
+                </button>
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-[var(--text-primary)]"
+                  data-tip={focusFolderSubRel !== null ? `${aiTeachRoot}/${focusFolderSubRel}` : '本段文件夹'}>
+                  {activeTitle || '未命名对话'}
+                </span>
+                <span className="shrink-0 rounded-full bg-[var(--bg-hover)] px-1.5 py-[1px] text-[9px] font-semibold text-[var(--text-secondary)]">{focusKindLabel}</span>
+                <button type="button" onClick={refreshExplorerTree} disabled={treeRefreshing}
+                  data-tip="刷新文件树" aria-label="刷新文件树"
+                  className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50">
+                  <RefreshCw size={11} className={treeRefreshing ? 'animate-spin' : undefined} />
+                </button>
+              </div>
+              {/* 树体与对话模式同一口径：必须在 flex 列里 flex-1，写 h-full 会把 34px 头部高度叠上去 */}
+              <div className="flex-1 min-h-0 overflow-hidden pb-1">
+                {focusFolderSubRel !== null ? (
+                  <AiTeachFileTree
+                    subRel={focusFolderSubRel}
+                    emptyHint="这个文件夹还是空的 · 右键可新建文件"
+                    refreshSeq={treeRefreshSeq}
+                    activeRel={focusTreeActiveRel}
+                    onOpenMd={focusTreeOpenArt}
+                    onOpenHtml={focusTreeOpenArt}
+                    onOpenImage={focusTreeOpenArt}
+                    onOpenExternal={focusTreeOpenExternal}
+                    isPinned={isPinned}
+                    onTogglePin={togglePin}
+                  />
+                ) : focusFolderResolving ? null : (
+                  <div className="px-3 py-3 text-[11px] leading-relaxed text-[var(--text-muted)]">本段文件夹尚未创建</div>
+                )}
+              </div>
+            </div>
+          )}
+          </div>
           )}
         </ResizablePanel>
 
