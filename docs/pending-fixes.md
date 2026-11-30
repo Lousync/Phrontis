@@ -2223,3 +2223,21 @@ AI 教学对话里出现整卷提问卡（截图：题干「老师说说『补�
 **验证**：`.AGENT/scripts/excerpt-overlap/verify-overlap.mjs` PASS；`verify-excerpts.mjs` 全绿；`tsc` 两道门 + `npm run build` 通过。探针新增 `probe-epub-reader.mjs` 5.6（删除即褪色）/ 5.7（两色不交叠）与 `probe-pdf-excerpt.mjs` 5.2（两色不交叠），待真机跑。
 
 **未做**：给已有勾画改色 / 「无色但保留摘录」—— 数据层 `excerptPatch` 只收 note，属新功能待排期（入口位置定在右栏摘录卡片的色点）。
+
+## [ ] B-62 窗口过矮时看板控件变形：右列第三张卡被压成缝、卡片内容裁切（2026-11-30，P2；用户实机反馈 + 截图，**先登记不急做**）
+
+**现象**：窗口高度不足（截图约 900 高，工作区主体只剩 ~600）时，看板主体两列被压扁而不是整页滚动：右列「AI 用量」卡几乎只剩一条边（前两张卡的内容也被裁），左列月历 / 时间线 / 热力图互相挤占；控件看起来「变形」，但没有报错。
+
+**涉及文件**：`src/modules/dashboard/index.tsx`（主体网格与两列）、`src/modules/dashboard/ModuleWindow.tsx`（右列三张窗口壳）、`src/modules/dashboard/MonthCalendar.tsx`、`src/modules/dashboard/UsageHeatmap.tsx`。
+
+**初判（尚未用探针复现，仅按布局链推断）**：
+- 外层已有 `min-h-[560px]` + `overflow-y-auto` 兜底，但 `compact` 档只按 `window.innerHeight < 940` 降字号 / 热力图高度，**没有按实际可用高度设断点**，也没有给两列和卡片留最小高度。
+- 右列 `aside` 里前两张卡 `flex-none`、第三张 `grow flex-1 + min-h-0`：高度不够时唯一可收缩的第三张被压到接近 0，前两张的内容则被 `WindowShell` 的 `overflow-hidden` 静默裁掉（不产生滚动条）。
+- 左列「今日纸」`flex-1` + 内部 `grid min-h-0`，月历单元格 `aspect-square`：父高不足时日历与时间线只能互相挤压 / 溢出裁切。
+- 2026-11-24 的窄态修复（`docs/ui-updates.md`）只处理了**宽度**（去掉近 7 天柱图），高度方向没动。
+
+**建议方向（待拍板后再动手）**：
+1. 以**可用高度**而不是 `window.innerHeight` 分档：过矮时折叠 / 隐藏次要卡（如 AI 用量、工作台列表降条数），或右列退化为两张卡。
+2. 给两列与各卡片补 `min-height`，高度不足时让外层 / 卡片自身滚动，不靠 `overflow-hidden` 裁切。
+3. 复核 `min-h-[560px]` 是否仍够（截图主体明显低于该值却未出现滚动，需确认判定链）。
+4. 验收断点：窗口 1780×940 / 1280×800 / 1280×720 / 1080×680，确认无重叠、无文字裁切、可滚动看到底部卡片；补一条高度方向契约（可复用看板现有探针）。
