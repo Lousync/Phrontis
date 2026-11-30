@@ -149,7 +149,8 @@ input:focus, textarea:focus, select:focus {
 | 日程 · 工作流阶段 / 检查点（`WorkflowPanel.tsx`） | ✅ 内部控件 `.kb-field-control`（卡片边框即唯一外壳） |
 | 分享卡片 · 提示词浮层（`ShareCardEditor.tsx`） | ✅ 内部控件 `.kb-field-control`（浮层边框即唯一外壳） |
 | AI 教学 · 补充回答（`ai-teaching/index.tsx`） | ✅ 内部控件 `.kb-field-control` + 外壳 `focus-within` ring |
-| 命令面板 / 模型选择 / 关联页搜索（`CommandPalette` / `AiModelPicker` / `PageEditor`） | ✅ A 形态：input 自画唯一一道框，外层只有分隔线，无框中框 |
+| 命令面板 / 文件快速切换（`CommandPalette`） | ✅ B 形态：`.kb-field` + `.kb-field-control`（2026-11-30 修正；此前裸 input 在面板里多出一道框） |
+| 模型选择 / 关联页搜索（`AiModelPicker` / `PageEditor`） | ✅ A 形态：input 自画唯一一道框，外层只有分隔线，无框中框 |
 
 > **2026-11-14 第二轮盘点结论**：全仓 249 个 `<input>` / 25 个 `<textarea>` / 26 个 `<select>` 过了一遍（脚本按「带边框祖先」筛出 142 处，再逐条判断）。除上表新增的 7 处外，其余都是 A 形态（input 自画框）或「外壳 + 归零」的等价写法；没有发现新的「外壳一道 + input 一道」。
 

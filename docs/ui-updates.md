@@ -3340,3 +3340,21 @@ C5 原样成立，本仓两条页签条同向而非两套规则（台账里记�
 - `verify-web-pane-security.mjs` 74/74（section 2 重写为分流断言）；`verify-all-p0` 44/44；`tsc` web/node 0 错；`npm run build` 通过。
 - 帮助手册：`resources/help/AI 教学 · 对话模式.md` 的「右侧查看器」补了链接 / 登录 / ↗ / mailto 四条；`verify-help-retrieval` 182/182。
 - 未覆盖：Windows 真机（弹窗父窗关系、DPI 缩放下的窗口尺寸）；依赖 `window.open` 但不带尺寸的登录流程会退化成同页跳转。
+
+## 2026-11-30 · 知识库左栏三视图按钮窄态收图标；命令面板输入框对齐组合控件规范
+
+**用户反馈**（两条，v3.64.1）：① 左栏拖窄时「最近 / 主题 / 结构」的中文标签在按钮里竖排（「最 / 近」），计数也被挤到下一行；② 命令面板输入框在面板里多套了一道边框，聚焦时亮出第二个强调色框，和全站输入框画法不一致。
+
+**根因**
+- 三视图按钮是 `flex-1 + justify-center`，标签 `<span>` 没有 `whitespace-nowrap`；侧栏最小 220px 时每个按钮约 65px，图标 + 两字标签 + 三位计数放不下，中文按字换行，按钮被撑高。
+- `CommandPalette` 的输入行直接放裸 `<input>`：全局 `input` 规则（未分层）自带 `background: var(--input-bg)` + 1px 边框 + 聚焦强调色，而 Tailwind 的 `bg-transparent` / `outline-none` 压不过它 —— 面板本身已有分隔线，输入框那圈边框就成了「框中框」。
+
+**改动**
+- `src/modules/knowledge/index.tsx`：三视图分组挂 `@container`，`@max-[215px]`（≈ 侧栏 < 240px）时标签与计数一起 `hidden`，只留图标；标签补 `whitespace-nowrap`、计数补 `shrink-0`。图标按钮沿用原有 `data-tip` / `aria-label`，窄态仍可读。
+- `src/components/shared/CommandPalette.tsx`：输入行改成 B 形态组合控件 —— 外壳 `.kb-field`（唯一边框 + `:focus-within` 强调色）+ 内部 `.kb-field-control`（边框 / 背景 / 圆角归零），图标、输入、Esc 键帽同框；补 `aria-label`，占位符颜色改用 `--text-disabled`。
+- `docs/input-field-pattern.md` §7 盘点表同步：`CommandPalette` 从「A 形态」改记为 B 形态。
+
+**验收**
+- `tsc` web/node 0 错；`npm run build` 通过；`verify-release-notes` PASS（v3.64.1 已进 data）。
+- 静态原型（`tmp/ui-polish-3641-preview.html`，Chromium 截图）：220 / 240 宽标签与计数隐藏、280 宽恢复；旧版 220 宽复现竖排。真实 Electron 窗口待真机复核。
+- 未覆盖：Windows 真机（字体宽度差 1–2px，240px 边界可能偏一档）、用户在图标态下的识别成本（依赖 tooltip）。

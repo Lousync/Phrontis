@@ -129,20 +129,27 @@ export function CommandPalette({ placeholder, items, loading = false, emptyHint,
         className={`w-[560px] max-w-[88vw] flex flex-col overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-[0_18px_50px_rgba(0,0,0,0.35)] ${closing ? 'kb-modal-out' : 'kb-modal-in'}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* 输入行 */}
-        <div className="flex items-center gap-2 px-3 py-2.5 border-b border-[var(--border-color)]">
-          <Search size={14} className="text-[var(--text-muted)] shrink-0" />
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder={placeholder}
-            spellCheck={false}
-            autoComplete="off"
-            className="flex-1 bg-transparent outline-none text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)]"
-          />
-          <span className="kb-kbd shrink-0 rounded px-1 py-0.5 text-[10px]">Esc</span>
+        {/* 输入行：B 形态组合控件（docs/input-field-pattern.md §1/§3）——
+            图标 + 输入 + Esc 同框，外壳 .kb-field 画唯一一道边框，内部控件用
+            .kb-field-control 把全局 input 的边框 / 背景 / 圆角归零。
+            （2026-11-30：原先直接放裸 input，全局样式让输入框在面板里多出一个框，
+            聚焦时还亮一道强调色 —— 就是「框中框」反例。） */}
+        <div className="shrink-0 border-b border-[var(--border-color)] px-3 py-2.5">
+          <div className="kb-field flex h-[34px] items-center gap-2 rounded-lg px-2.5">
+            <Search size={14} className="shrink-0 text-[var(--text-muted)]" />
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              spellCheck={false}
+              autoComplete="off"
+              className="kb-field-control min-w-0 flex-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-disabled)]"
+            />
+            <span className="kb-kbd shrink-0 rounded px-1 py-0.5 text-[10px]">Esc</span>
+          </div>
         </div>
 
         {/* 结果列表 */}

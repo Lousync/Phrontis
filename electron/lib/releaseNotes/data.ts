@@ -4,11 +4,34 @@
  * 重新生成：node .AGENT/scripts/release-notes/build-release-notes.mjs
  * 手写亮点（页面上部的「本版亮点」，不在此文件）：electron/lib/releaseNotes/highlights.ts
  *
- * 版本数：120
+ * 版本数：121
  */
 import type { ReleaseNote } from './types'
 
 export const RELEASE_NOTES = [
+  {
+    "version": "3.64.1",
+    "date": "2026-11-30",
+    "summary": "本版一句话：侧栏拖窄时三个视图按钮不再挤成竖排，命令面板的输入框也回到全站统一的画法。",
+    "groups": [
+      {
+        "title": "界面细节（修复）",
+        "kind": "fix",
+        "items": [
+          {
+            "lead": "侧栏三视图按钮",
+            "rest": "「最近 / 主题 / 结构」所在的侧栏拖窄（< 240px）时只留图标 —— 悬停提示与无障碍名称照常，不再出现「最 / 近」竖排、计数另起一行；拉宽后文字与计数自动恢复。",
+            "sub": []
+          },
+          {
+            "lead": "命令面板输入框",
+            "rest": "按《输入框与搜索框画法规范》改成「外壳画唯一一道框 + 内部控件归零」的组合框；面板里不再多套一道细线，聚焦时也不会在输入框上亮出第二个强调色边框。",
+            "sub": []
+          }
+        ]
+      }
+    ]
+  },
   {
     "version": "3.64.0",
     "date": "2026-11-26",

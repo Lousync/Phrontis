@@ -2927,8 +2927,11 @@ export function KnowledgeModule({ sidebarOpen = true, sidebarWidths = {} as Reco
                     )}
                   </div>
                 </div>
-                {/* 三视图分段（最近 / 主题 / 结构） */}
-                <div className="mx-2.5 mb-2 flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5">
+                {/* 三视图分段（最近 / 主题 / 结构）
+                    ★ 2026-11-30：侧栏拖窄（最小 220）时中文标签会在按钮里竖排（「最 / 近」）——
+                    本组挂 @container，宽 < 215px（≈ 侧栏 < 240）时标签与计数一起隐掉，只留图标。
+                    图标按钮有 data-tip + aria-label，信息不丢。 */}
+                <div className="@container mx-2.5 mb-2 flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5">
                   {([
                     { id: 'recent' as const, icon: <Clock size={12} />, label: '最近', n: allPages.length, tip: '按最近修改排序' },
                     { id: 'topics' as const, icon: <LayoutGrid size={12} />, label: '主题', n: topics.length, tip: '虚拟主题集合（不绑定目录）' },
@@ -2942,12 +2945,13 @@ export function KnowledgeModule({ sidebarOpen = true, sidebarWidths = {} as Reco
                         onClick={() => changeFeedView(v.id)}
                         data-tip={v.tip} aria-label={v.tip}
                         data-wb={`kbFeedView-${v.id}`}
-                        className={`flex flex-1 items-center justify-center gap-1 rounded px-1 py-1 text-[11px] transition-colors ${
+                        className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded px-1 py-1 text-[11px] transition-colors ${
                           on ? 'bg-[var(--bg-hover)] text-[var(--accent)]' : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                         }`}
                       >
-                        {v.icon}<span>{v.label}</span>
-                        <span className={`text-[9.5px] tabular-nums ${on ? 'text-[var(--accent)] opacity-70' : 'text-[var(--text-disabled)]'}`}>{v.n}</span>
+                        {v.icon}
+                        <span className="whitespace-nowrap @max-[215px]:hidden">{v.label}</span>
+                        <span className={`shrink-0 text-[9.5px] tabular-nums @max-[215px]:hidden ${on ? 'text-[var(--accent)] opacity-70' : 'text-[var(--text-disabled)]'}`}>{v.n}</span>
                       </button>
                     )
                   })}
