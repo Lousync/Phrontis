@@ -2718,6 +2718,40 @@ export interface SecretPlatformInfo {
   backend: string
 }
 
+/**
+ * F-7 临时真机诊断（2026-11-26）：一次「页面 id 查不到」的现场快照。
+ * 目的 = 在**打包版**（无 DevTools）也能把「索引里有没有这篇 / 磁盘上的 id 是什么」落盘，
+ * 用户复现后直接把 userData/note-load-debug.log 发回。根因确认后整条通道应删除。
+ */
+export interface NoteLoadMissDiag {
+  at: string
+  appVersion: string
+  platform: string
+  pageId: string
+  pageIdKind: 'auto' | 'draft' | 'stable' | 'empty'
+  tabTitle: string
+  staleListEntry: { id: string; path: string; title: string } | null
+  index: {
+    generatedAt: string
+    pageCount: number
+    byId: { id: string; path: string; title: string } | null
+    byPath: { id: string; path: string; title: string } | null
+    warnings: string[]
+  }
+  disk: {
+    relPath: string
+    exists: boolean
+    sizeBytes?: number
+    id?: string
+    frontmatterParsed?: boolean
+    hasBom?: boolean
+    readError?: string
+    error?: string
+  } | null
+  /** 诊断日志落盘位置（userData/note-load-debug.log） */
+  logPath: string
+}
+
 export interface ElectronAPI {
   /**
    * 宿主平台（'win32' / 'linux' / 'darwin' …，来自主进程 process.platform）。
@@ -2832,6 +2866,15 @@ export interface ElectronAPI {
   deleteKnowledgeTopic: (id: string) => Promise<void>
   patchKnowledgeTopicMembers: (id: string, p: PatchKnowledgeTopicMembersDTO) => Promise<KnowledgeTopic>
   getKnowledgePageById: (id: string) => Promise<KnowledgePage | null>
+  /**
+   * F-7 临时真机诊断（2026-11-26）：记录一次「页面 id 查不到」的现场（索引/磁盘对照），
+   * 追加到 userData/note-load-debug.log 并返回快照。只读，不改变装载行为；根因确认后删除。
+   */
+  logNoteLoadMiss: (input: {
+    pageId: string
+    tabTitle?: string
+    staleListEntry?: { id: string; path: string; title: string } | null
+  }) => Promise<NoteLoadMissDiag>
   createKnowledgePage: (d: CreateKnowledgePageDTO) => Promise<KnowledgePage>
   updateKnowledgePage: (id: string, d: UpdateKnowledgePageDTO) => Promise<KnowledgePage>
   deleteKnowledgePage: (id: string) => Promise<void>

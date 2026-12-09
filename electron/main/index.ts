@@ -151,6 +151,7 @@ import { registerClipperHandlers, startClipperServer, stopClipperServer } from '
 import { registerWorkspaceHandlers, trashAllRegisteredVaults, clearVaultRegistry } from '../lib/workspaceManager'
 import { closeVaultWatcher } from '../lib/fsWatcher'
 import { pushAppNotice, registerAppNoticeHandlers } from '../lib/appNotice'
+import { registerNoteLoadDiagHandlers } from '../lib/noteLoadDiag'
 import { checkXdgTrash, detectStatusNotifierHost, statusNotifierHostCached } from '../lib/linuxDesktop'
 import { readClipboardFilePaths } from '../lib/clipboardFiles'
 import { registerVaultArchiveHandlers } from '../lib/vaultArchive'
@@ -1455,6 +1456,8 @@ app.whenReady().then(async () => {
   registerTagHandlers()
   registerScheduleHandlers()
   registerKnowledgeHandlers()
+  // F-7 临时真机诊断（2026-11-26）：页面 id 查不到时把索引/磁盘对照落 userData/note-load-debug.log
+  registerNoteLoadDiagHandlers()
   registerExportHandlers()
   registerRecycleBinHandlers()
   registerImportHandlers()

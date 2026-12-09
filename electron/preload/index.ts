@@ -151,6 +151,8 @@ const api = {
   knowledgeFindByRel: (relPath: string) => ipcRenderer.invoke('knowledge:findByRel', relPath),
   // 索引 warnings（.ignore 坏行/规则未命中）：知识库 UI 消费（2026-09-08 §10.1）
   getKnowledgeIndexWarnings: () => ipcRenderer.invoke('knowledge:getIndexWarnings'),
+  // F-7 临时真机诊断（2026-11-26）：页面 id 查不到时把索引/磁盘对照写进 userData/note-load-debug.log
+  logNoteLoadMiss: (input: unknown) => ipcRenderer.invoke('debug:noteLoadMiss', input),
   // 虚拟主题（2026-11-14）：只读写 topics.json，不碰页面文件
   getKnowledgeTopics: () => ipcRenderer.invoke('knowledge:topics:list'),
   createKnowledgeTopic: (data: unknown) => ipcRenderer.invoke('knowledge:topics:create', data),

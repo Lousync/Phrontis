@@ -10,7 +10,7 @@ import { QuizRecordContext, useQuizRecordStore, useQuizSummary, type QuizRecordS
 import { QuizSheetBar } from '../../../components/shared/QuizSheetBar'
 import { QuizReviewPane } from '../../../components/shared/QuizReviewPane'
 import type { KnowledgePage, KnowledgeCategory, KnowledgeTag, KnowledgeBacklinkItem, KnowledgeTopic } from '../../../types'
-import { getKnowledgePageById, updateKnowledgePage, getKnowledgeBacklinkContext, getKnowledgeManualLinks, addKnowledgeManualLink, removeKnowledgeManualLink, createKnowledgePage, updateKnowledgeLinks, toggleKnowledgeStar, getSetting, setSetting, resolveAttachmentRel, openExternal, getKnowledgeTags, createKnowledgeTag, getAttachmentPath, workspaceReadFile, workspaceWriteFile, workspaceGetCurrent, workspaceOpenInSystem, quizRecordMigratePageId } from '../../../lib/ipc'
+import { getKnowledgePageById, updateKnowledgePage, getKnowledgeBacklinkContext, getKnowledgeManualLinks, addKnowledgeManualLink, removeKnowledgeManualLink, createKnowledgePage, updateKnowledgeLinks, toggleKnowledgeStar, getSetting, setSetting, resolveAttachmentRel, openExternal, getKnowledgeTags, createKnowledgeTag, getAttachmentPath, workspaceReadFile, workspaceWriteFile, workspaceGetCurrent, workspaceOpenInSystem, quizRecordMigratePageId, logNoteLoadMiss } from '../../../lib/ipc'
 import { splitFrontmatter, joinFrontmatter, ensureFrontmatterId, bumpFrontmatterUpdated } from '../../../lib/frontmatter'
 import { useSettings } from '../../../lib/SettingsContext'
 import { showToast } from '../../../lib/toast'
@@ -472,6 +472,8 @@ export function PageEditor({ pageId, categories, allPages, onBack, onDeleted, on
   const monacoRef = useRef<typeof Monaco | null>(null)
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
   const pageIdRef = useRef(pageId)
+  /** allPages 的引用镜像：`loadPage` 的依赖刻意只有 pageId/draftRelPath，不能因列表刷新而重跑 */
+  const allPagesRef = useRef(allPages)
   /** 已重试过的 pageId（索引重建延迟：新建/转正后立即打开时 getKnowledgePageById 可能 404 一次） */
   const retryRef = useRef<string | null>(null)
   /* ===== 装载态（2026-10-13，F-7）=====
@@ -752,6 +754,7 @@ export function PageEditor({ pageId, categories, allPages, onBack, onDeleted, on
 
   useEffect(() => { contentRef.current = content }, [content])
   useEffect(() => { pageIdRef.current = pageId }, [pageId])
+  useEffect(() => { allPagesRef.current = allPages }, [allPages])
   useEffect(() => { titleRef.current = title }, [title])
   useEffect(() => { pageRef.current = page }, [page])
   useEffect(() => { fileTypeRef.current = fileType }, [fileType])
@@ -868,6 +871,25 @@ export function PageEditor({ pageId, categories, allPages, onBack, onDeleted, on
     }
   }, [])
 
+  /**
+   * F-7 临时真机诊断（2026-11-26）：页签最终查不到页面时，把「索引 vs 磁盘」现场
+   * 落进 userData/note-load-debug.log（打包版没有 DevTools，console 收不到）。
+   * 只读、fire-and-forget，不改变装载行为；根因确认后连同 preload/主进程通道一起删除。
+   */
+  const reportNoteLoadMiss = useCallback(async (missedId: string) => {
+    try {
+      const stale = allPagesRef.current.find((p) => p.id === missedId) ?? null
+      const snapshot = await logNoteLoadMiss({
+        pageId: missedId,
+        tabTitle: stale?.title ?? '',
+        staleListEntry: stale ? { id: stale.id, path: stale.path ?? '', title: stale.title ?? '' } : null,
+      })
+      console.warn('[PageEditor] 页面装载失败诊断已记录:', snapshot.logPath, snapshot)
+    } catch (e) {
+      console.warn('[PageEditor] 页面装载失败诊断写入失败:', e)
+    }
+  }, [])
+
   const loadPage = useCallback((isReload = false) => {
     // 草稿直入编辑：无 frontmatter id 的文件，页签 id = draft:<relPath>
     if (draftRelPath) { void loadDraftPage(draftRelPath, isReload); return }
@@ -918,6 +940,8 @@ export function PageEditor({ pageId, categories, allPages, onBack, onDeleted, on
             setTimeout(() => { loadPageRef.current() }, 500)
             return
           }
+          // F-7 临时真机诊断：先落盘现场再显示黄条（只读，不改装载行为）
+          void reportNoteLoadMiss(requested)
           setLoadMiss(requested)
         }
       }),

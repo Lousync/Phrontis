@@ -34,6 +34,7 @@ const bad = (label, detail) => { failures++; console.error(`  [FAIL] ${label}${d
 const check = (label, cond, detail) => (cond ? ok(label, detail) : bad(label, detail))
 
 const PAGE = read('src/modules/knowledge/components/PageEditor.tsx')
+const DIAG = read('electron/lib/noteLoadDiag.ts')
 /** 剥注释：负向断言别被解释性注释判红（这一坑在 page-menu §12 与 schedule-recurring 都踩过） */
 const noComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1')
 const PAGE_NC = noComments(PAGE)
@@ -75,6 +76,17 @@ check('重试钮真的会重取（清提示 + 复位重试槽 + 调 loadPage）'
 check('提示条排在顶栏之后、正文之前（不挤掉正文容器）',
   PAGE.indexOf('data-wb="peLoadMiss"') > PAGE.indexOf('<NoteTopBar') && PAGE.indexOf('data-wb="peLoadMiss"') < PAGE.indexOf('{/* Content */}'))
 check('用了既有动效令牌（铁律 13：不另造过渡）', /data-wb="peLoadMiss" className="[^"]*kb-view-in/.test(PAGE))
+
+// ---------------------------------------------------------------- §2b 真机诊断（F-7 临时探针）
+
+console.log('\n§2b 最终查不到时记录真机现场（临时探针：只读，不改装载行为）')
+
+check('最终取不到时先记录现场、再显示黄条',
+  /void reportNoteLoadMiss\(requested\)[\s\S]{0,80}setLoadMiss\(requested\)/.test(PAGE))
+check('诊断走专用 IPC + 落盘 userData（打包版没有 DevTools 也能取回）',
+  DIAG.includes("note-load-debug.log") && DIAG.includes("ipcMain.handle('debug:noteLoadMiss'"))
+check('快照同时给出索引 byId / byPath 与磁盘 id（判「没收录」还是「身份漂移」用）',
+  /byId: slimPage\(byId\)/.test(DIAG) && /byPath: slimPage\(byPath\)/.test(DIAG) && /disk: probeDisk\(relPath\)/.test(DIAG))
 
 // ---------------------------------------------------------------- §3 归档类（非 md）自愈
 

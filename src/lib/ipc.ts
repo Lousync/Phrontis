@@ -143,6 +143,15 @@ export const getKnowledgePages = (categoryId?: string | null) => a().getKnowledg
 export const knowledgeFindByRel = (relPath: string) => a().knowledgeFindByRel(relPath)
 /** 知识索引 warnings（.ignore 坏行/规则未命中磁盘条目）：知识库模块激活时检查透出 */
 export const getKnowledgeIndexWarnings = () => a().getKnowledgeIndexWarnings()
+/**
+ * F-7 临时真机诊断（2026-11-26）：页面 id 查不到时把索引/磁盘对照写进
+ * userData/note-load-debug.log，并返回快照。只读，不改变装载行为；根因确认后删除。
+ */
+export const logNoteLoadMiss = (input: {
+  pageId: string
+  tabTitle?: string
+  staleListEntry?: { id: string; path: string; title: string } | null
+}) => a().logNoteLoadMiss(input)
 // ---- 虚拟主题（2026-11-14）：主进程写盘后会广播 'knowledge'，渲染层用 useDataChanged 收即可 ----
 export const getKnowledgeTopics = () => a().getKnowledgeTopics()
 export const createKnowledgeTopic = (d: CreateKnowledgeTopicDTO) => a().createKnowledgeTopic(d)
