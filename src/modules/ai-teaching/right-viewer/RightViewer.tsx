@@ -237,6 +237,12 @@ export interface RightViewerProps {
   /** 外部一次性请求：打开并聚焦某类内容；seq 递增（同路径重复点击也要触发） */
   request?: ViewerOpenRequest | null
   onOpenInEditor: (relPath: string) => void
+  /**
+   * 知识库文件统一出口（由宿主注入 `openViewerFile`）：导图节点链接按路径分派到正确页签 ——
+   * `.json` 导图 → 文件页签、pdf/epub → 书架、图片 → 文件页签、md/txt → 笔记页签。
+   * 不传时回退到壳内 `openFile`（旧行为：`.json` 会落笔记页签）。
+   */
+  onOpenKnowledgeFile?: (relPath: string) => void
   onOpenFullscreen?: (relPath: string) => void
   /**
    * 文件页签「讲解此页」：只把页信息交给宿主，发送逻辑留在宿主（课件页签保留该动作）。
@@ -271,7 +277,7 @@ export interface RightViewerProps {
 export function RightViewer(props: RightViewerProps): JSX.Element {
   const {
     open, onClose, rootId, sessionId, sessionTitle, workspaceId, persistScope,
-    request, onOpenInEditor, onOpenFullscreen, onTalkPage, onQuote, onFloat,
+    request, onOpenInEditor, onOpenKnowledgeFile, onOpenFullscreen, onTalkPage, onQuote, onFloat,
     onActivePathChange, anchorMessageId, onTabChange, onWidthChange, reserve,
     hideNoteList,
   } = props
@@ -357,6 +363,9 @@ export function RightViewer(props: RightViewerProps): JSX.Element {
   onTalkPageRef.current = onTalkPage
   const onActivePathChangeRef = useRef(onActivePathChange)
   onActivePathChangeRef.current = onActivePathChange
+  /** 知识库文件出口（宿主回调身份可能每次渲染变，pane 里只认 ref） */
+  const onOpenKnowledgeFileRef = useRef(onOpenKnowledgeFile)
+  onOpenKnowledgeFileRef.current = onOpenKnowledgeFile
   /** 全屏按钮（退出全屏后焦点回到它） */
   const expandBtnRef = useRef<HTMLButtonElement | null>(null)
 
@@ -1245,6 +1254,13 @@ export function RightViewer(props: RightViewerProps): JSX.Element {
             onPageChange={cached(`${tab.id}:page`, () => (p: number) => patchTab(tab.id, { page: p }))}
             onOpenInEditor={onOpenInEditor}
             onOpenFileRef={cached(`${tab.id}:fileRef`, () => (rel: string) => { openFile(rel) })}
+            onOpenKnowledgeFile={onOpenKnowledgeFile
+              ? cached(`${tab.id}:knowledge`, () => (rel: string) => {
+                // 导图节点链接：交给宿主的知识库出口按路径分派（.json 导图 / books / 图片 / 笔记），
+                // 不再直接 openFile —— 那条路会把 .json 一律当笔记打开。
+                onOpenKnowledgeFileRef.current?.(rel)
+              })
+              : undefined}
             onTalkPage={cached(`${tab.id}:talk`, () => (
               p: { name: string; page: number; n: number; text: string },
             ) => onTalkPageRef.current?.(p))}

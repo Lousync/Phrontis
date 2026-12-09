@@ -10,6 +10,9 @@
  *   · pptx 逐页阅读 + 「讲解此页」（只上报页信息，发送逻辑留在宿主）
  *   · 外部写入后自己 bump 重读序号，不依赖壳
  *
+ * ★ 自保存（`kb:file-saved`）**不**触发重读：导图每次自动保存都重载会清空撤销栈 / 折叠态 /
+ *   相机；外部改写（AI 写工具 / 其它进程）走 `ws:external-change`，仍会重读。
+ *
  * 渲染器不在这里重写：html / 导图 / 图片各自复用工作台同一份组件
  * （`ArtHtmlView` / `MindMapView` / `ImmersiveImageView`），两处各写一遍必然漂移。
  * 异常态走行内卡（铁律 25），不弹全局 Toast；文案靠 `data-tip` 解释（铁律 26）。
@@ -83,7 +86,15 @@ function FileErrorCard({ relPath, onRetry }: { relPath: string; onRetry: () => v
 
 /* ============================== 组件 ============================== */
 
-export function FilePane(props: FilePaneProps) {
+/**
+ * 知识库文件统一出口（宿主透传）。`paneContracts.ts` 是冻结契约层，新字段以局部可选扩展接入；
+ * 旧壳不传时回退 `onOpenFileRef`，行为不变。
+ */
+type FilePanePropsWithKnowledge = FilePaneProps & {
+  onOpenKnowledgeFile?: (relPath: string) => void
+}
+
+export function FilePane(props: FilePanePropsWithKnowledge) {
   const {
     rootId,
     initialRelPath,
@@ -96,6 +107,7 @@ export function FilePane(props: FilePaneProps) {
     onPageChange,
     onOpenInEditor,
     onOpenFileRef,
+    onOpenKnowledgeFile,
     onTalkPage,
   } = props
 
@@ -234,23 +246,19 @@ export function FilePane(props: FilePaneProps) {
     talkCbRef.current?.({ name, page: cur, n: p.n, text: p.text ?? '' })
   }, [pages, cur, name])
 
-  /* 外部写入 → 本地重读（pptx 重新取页）；卸载时清监听 */
+  /* 外部写入 → 本地重读（pptx 重新取页）；卸载时清监听。
+     ★ 只认 `ws:external-change`（主进程 / AI 写工具落盘）。**不监听 `kb:file-saved`**：
+     那是本窗口自己的保存广播（导图每次自动保存都会发），重读会把撤销栈 / 折叠态 / 相机全部冲掉。
+     html / 图片的外部改写同样走 ws 通道；在编辑器里手改 html 后回到本页签不再自动刷新（可点「重读」）。 */
   useEffect(() => {
     if (isGen || !relPath) return
     const key = pathKey(relPath)
     const hit = (p: unknown): boolean => typeof p === 'string' && p !== '' && pathKey(p) === key
-    const bump = (): void => setLocalSeq((n) => n + 1)
     const offExternal = onWsExternalChange((p) => {
-      if (hit(p?.relPath)) bump()
+      if (hit(p?.relPath)) setLocalSeq((n) => n + 1)
     })
-    const onSaved = (e: Event): void => {
-      const detail = (e as CustomEvent<{ relPath?: string }>).detail
-      if (hit(detail?.relPath)) bump()
-    }
-    window.addEventListener('kb:file-saved', onSaved)
     return () => {
       offExternal?.()
-      window.removeEventListener('kb:file-saved', onSaved)
     }
   }, [isGen, relPath])
 
@@ -354,7 +362,7 @@ export function FilePane(props: FilePaneProps) {
               reloadSeq={reloadSeq}
               showExport
               showSource
-              onRef={onOpenFileRef}
+              onRef={onOpenKnowledgeFile ?? onOpenFileRef}
             />
           </div>
         ) : fileKind === 'image' ? (

@@ -8,10 +8,11 @@
  * ③ 布局算法改坏 → 节点重叠 / 负坐标 / 折叠后仍排子节点，肉眼在开发机上不易撞到。
  *
  * 三类断言：
- *   A. 纯函数真实实现执行（strip-types import `src/lib/mindmap.ts`，零依赖）——
- *      判别 / 解析 / 导出 / 布局，不复刻逻辑。
+ *   A. 纯函数真实实现执行（strip-types import `phrontis-core/src/lib/mindmap.ts`，零依赖）——
+ *      判别 / 解析 / 导出 / 布局 / 树编辑 / 链接字段（refId / refTitle），不复刻逻辑。
  *   B. 主进程落点契约（`writeMindmap`：slug 白名单 / 重名递增 / 落 mindmaps/）。
- *   C. 接线静态断言（工具注册 / 分派分支 / IPC 清单），防「加了口子忘了接线」。
+ *   C. 接线静态断言（工具注册 / 分派分支 / IPC 清单 / 自保存不重载），防「加了口子忘了接线」。
+ *   相机契约已迁至 `verify-mindmap-camera.mjs`，本脚本不再覆盖。
  *
  * 运行（项目根目录）：
  *   node .AGENT/scripts/ai-teaching/verify-mindmap.mjs [仓库路径]
@@ -74,6 +75,44 @@ check('parseMindmap title 兜底 = root.text', (() => {
   const p = parseMindmap('{"kind":"mindmap","root":{"text":"只有根"}}')
   return !!p && p.title === '只有根'
 })())
+
+console.log('\n=== 1b. 链接字段（ref / refId / refTitle，兼容旧数据） ===')
+const linked = parseMindmap(JSON.stringify({
+  kind: 'mindmap',
+  title: '链接',
+  root: {
+    text: '根',
+    children: [
+      { text: '新链接', ref: '笔记/a.md', refId: 'p-1', refTitle: 'A' },
+      { text: '旧链接', ref: '笔记/b.md' },
+      { text: '只有 id', refId: 'p-2', refTitle: 'B' },
+    ],
+  },
+}))
+check('parseMindmap 原样保留 refId / refTitle',
+  linked.root.children[0].refId === 'p-1' && linked.root.children[0].refTitle === 'A')
+check('parseMindmap 旧数据只有 ref 也正常',
+  linked.root.children[1].ref === '笔记/b.md' && linked.root.children[1].refId === undefined)
+const linkedBack = JSON.parse(serializeMindmap(linked))
+check('serializeMindmap 保留 ref / refId / refTitle',
+  linkedBack.root.children[0].ref === '笔记/a.md'
+  && linkedBack.root.children[0].refId === 'p-1'
+  && linkedBack.root.children[0].refTitle === 'A')
+check('serializeMindmap 不给只有 ref 的旧节点凭空补字段',
+  !('refId' in linkedBack.root.children[1]) && !('refTitle' in linkedBack.root.children[1]))
+check('treeToList 仍用 ref 生成链接（refId 不参与）',
+  treeToList(linked.root).includes('[新链接](笔记/a.md)')
+  && treeToList(linked.root).includes('[旧链接](笔记/b.md)'))
+check('treeToList 只有 refId 的节点暂不生成链接',
+  treeToList(linked.root).includes('- 只有 id') && !treeToList(linked.root).includes('[只有 id]'))
+assignIds(linked.root)
+linked.root.children[0].collapsed = true
+const linkedBack2 = JSON.parse(serializeMindmap(linked))
+check('serializeMindmap 保留链接字段的同时仍剥离 _id / collapsed',
+  linkedBack2.root.children[0].refId === 'p-1'
+  && linkedBack2.root.children[0].refTitle === 'A'
+  && !('_id' in linkedBack2.root.children[0])
+  && !('collapsed' in linkedBack2.root.children[0]))
 
 console.log('\n=== 2. 导出（多级列表 + Mermaid） ===')
 check('countNodes 计数', countNodes(SAMPLE.root) === 6)
@@ -141,12 +180,20 @@ check('/mindmap 在 aiTeaching 面放行（放行判定查表，resolve 为 fals
 // 2026-11-23：工件栏退役，导图渲染迁到查看器的文件页签（FilePane）。
 const srcAP = read('src/modules/ai-teaching/right-viewer/FilePane.tsx')
 check('FilePane 渲染 MindMapView', srcAP.includes('MindMapView') && srcAP.includes("fileKind === 'mindmap'"))
-check('FilePane 把节点 onRef 接到 MindMapView（点 ref 再开一个文件页签）',
-  /<MindMapView[\s\S]{0,260}?onRef=\{onOpenFileRef\}/.test(srcAP))
-check('壳把 onOpenFileRef 接成 openFile（导图节点不跳模块）',
-  /onOpenFileRef=\{cached\(`\$\{tab\.id\}:fileRef`, \(\) => \(rel: string\) => \{ openFile\(rel\) \}\)\}/.test(
-    read('src/modules/ai-teaching/right-viewer/RightViewer.tsx')))
+check('FilePane 把节点 onRef 接到知识库出口（优先 onOpenKnowledgeFile，旧壳回退 onOpenFileRef）',
+  /<MindMapView[\s\S]{0,300}?onRef=\{onOpenKnowledgeFile \?\? onOpenFileRef\}/.test(srcAP))
+const srcRV = read('src/modules/ai-teaching/right-viewer/RightViewer.tsx')
+check('RightViewer 接收 onOpenKnowledgeFile（知识库文件统一出口）',
+  /onOpenKnowledgeFile\?: \(relPath: string\) => void/.test(srcRV))
+check('RightViewer 把 onOpenKnowledgeFile 透传给 FilePane（宿主出口优先，旧回退保留）',
+  /onOpenKnowledgeFile=\{onOpenKnowledgeFile[\s\S]{0,400}onOpenKnowledgeFileRef\.current\?\.\(rel\)/.test(srcRV)
+  && /onOpenFileRef=\{cached\(`\$\{tab\.id\}:fileRef`, \(\) => \(rel: string\) => \{ openFile\(rel\) \}\)\}/.test(srcRV))
+check('FilePane 自保存（kb:file-saved）不 bump 重读，只留 ws:external-change',
+  !srcAP.includes("window.addEventListener('kb:file-saved'")
+  && srcAP.includes('onWsExternalChange'))
 const srcAI = read('src/modules/ai-teaching/index.tsx')
+check('AI 教学把 openViewerFile 接到 onOpenKnowledgeFile',
+  /onOpenKnowledgeFile=\{\(rel\) => \{ void openViewerFile\(rel\) \}\}/.test(srcAI))
 check('AI 教学 openViewerFile 按内容识别导图', srcAI.includes('looksLikeMindMap') && srcAI.includes("fileKind: 'mindmap'"))
 // 同上：教学面的 /mindmap 弹层候选改由 SlashCommandMenu 读同一张表生成，模块内不再另写一份
 check('AI 教学斜杠候选含 /mindmap（由 PASSTHROUGH_COMMANDS 生成）',
@@ -269,53 +316,11 @@ check('复制路径走 navigator.clipboard.writeText(relPath) + Toast',
 check('工具条不引入 transition-all（只动颜色）',
   !srcMMV.includes('transition-all') && !/@container mindmap[\s\S]{0,400}transition-all/.test(srcCSS))
 
-// ---------------------------------------------------------------- 10. 相机：折叠 / 展开回中（B + C，2026-11-24）
-console.log('\n=== 10. 相机：折叠 / 展开回中（B 居中 + 展开 C 有界缩放） ===')
-const camSrc = srcMMV.slice(srcMMV.indexOf('// ---------------- 相机'), srcMMV.indexOf('interface Props'))
-check('相机常量齐全（0.45 / 40 / 200 / 28 / 0.75 / 0.35 / 2.4）',
-  /SAFE_X: 0\.45/.test(camSrc) && /DEAD_ZONE: 40/.test(camSrc) && /ANIM_MS: 200/.test(camSrc)
-  && /FIT_MARGIN: 28/.test(camSrc) && /MAX_ZOOM_OUT: 0\.75/.test(camSrc)
-  && /MIN_S: 0\.35/.test(camSrc) && /MAX_S: 2\.4/.test(camSrc))
-check('新增 pendingFocusRef / camAnimRef', srcMMV.includes('pendingFocusRef = useRef<{ id: string; kind: \'expand\' | \'collapse\' } | null>(null)')
-  && srcMMV.includes('camAnimRef = useRef<number | null>(null)'))
-check('折叠前记录方向：pendingFocusRef 写在 collapsed 翻转之前',
-  (() => {
-    const setIdx = srcMMV.indexOf("kind: n.collapsed ? 'expand' : 'collapse'")
-    const flipIdx = srcMMV.indexOf('n.collapsed = !n.collapsed')
-    return setIdx > 0 && flipIdx > setIdx
-  })())
-check('useLayoutEffect 依赖 layout，且有 pending 才动作',
-  /useLayoutEffect\(\(\) => \{[\s\S]{0,900}pendingFocusRef\.current[\s\S]{0,9000}\}, \[layout\]\)/.test(srcMMV)
-  && /if \(!p \|\| !layout\) return/.test(srcMMV))
-check('B 居中：cw * SAFE_X / ch / 2（scale 不变）',
-  srcMMV.includes('cw * CAM.SAFE_X - nw.x * view.s') && srcMMV.includes('ch / 2 - nw.y * view.s'))
-check('死区 40px：只挡不改 scale 的目标',
-  /Math\.hypot\(dx, dy\) < CAM\.DEAD_ZONE/.test(srcMMV) && srcMMV.includes("reason: 'dead-zone'"))
-check('展开 C：只缩不放 + 有界 0.75x（MIN_S / MAX_S 夹住）',
-  /Math\.max\(Math\.min\(need, view\.s\), view\.s \* CAM\.MAX_ZOOM_OUT\)/.test(srcMMV)
-  && /Math\.min\(Math\.max\(s2, CAM\.MIN_S\), CAM\.MAX_S, view\.s\)/.test(srcMMV))
-check('C 按可见子树包围盒（跳过 collapsed 后代）',
-  srcMMV.includes('function visibleSubtreeRect(') && srcMMV.includes('if (!n.collapsed) (n.children ?? []).forEach(walk)'))
-check('rAF 200ms ease-out 补间 + 对数 scale 插值',
-  /requestAnimationFrame\(step\)/.test(srcMMV) && /1 - Math\.pow\(1 - p, 3\)/.test(srcMMV)
-  && /s0 \* Math\.pow\(s1 \/ s0, e\)/.test(srcMMV))
-check('减少动效 → 立即落位', srcMMV.includes("(prefers-reduced-motion: reduce)"))
-check('用户操作打断相机动画：fit / wheel / zoomBy / pointerdown / 重置 100%',
-  /const fit = useCallback\(\(\) => \{\s*stopCamAnim\(\)/.test(srcMMV)
-  && /const onWheel = \(e: WheelEvent\): void => \{[\s\S]{0,120}stopCamAnim\(\)/.test(srcMMV)
-  && /const zoomBy = useCallback\(\(f: number\) => \{[\s\S]{0,160}stopCamAnim\(\)/.test(srcMMV)
-  && /const onCanvasPointerDown[\s\S]{0,400}stopCamAnim\(\)/.test(srcMMV)
-  && /重置 100%[\s\S]{0,80}stopCamAnim\(\)/.test(srcMMV))
-check('批量按钮：全部折叠 → 根 B，全部展开 → 根 C',
-  /pendingFocusRef\.current = \{ id: d\.root\._id as string, kind: 'collapse' \}/.test(srcMMV)
-  && /pendingFocusRef\.current = \{ id: d\.root\._id as string, kind: 'expand' \}/.test(srcMMV))
-check('自动 fit 仍不依赖 foldVersion（结构变不整图 fit）',
-  !/\}, \[doc, activeView, foldVersion\]\)/.test(srcMMV) && /\}, \[doc, activeView\]\)/.test(srcMMV))
-check('折叠不触发整图 fit：ResizeObserver 依赖只留 activeView（fit 走 ref）',
-  /const fitRef = useRef\(fit\)/.test(srcMMV) && srcMMV.includes('fitRef.current()')
-  && !srcMMV.includes('}, [fit, activeView])'))
-check('相机动画不用 CSS transition（不出现 transition-all / 相机类过渡）',
-  !srcMMV.includes('transition-all') && !/\.kb-mm-(root|toolbar)[\s\S]{0,300}transition:/.test(srcCSS))
+// ---------------------------------------------------------------- 10. 相机（2026-12-08 迁出）
+// 交互升级把相机改成「首次 fit + viewMemory + 折叠锚点补偿」；旧的 pendingFocusRef /
+// [doc, activeView] fit 断言已不代表新实现，也不再属于数据 / 宿主契约。
+// 相机纯函数与组件接线的契约由 `.AGENT/scripts/ai-teaching/verify-mindmap-camera.mjs` 覆盖；
+// 本脚本只保留判别 / 解析 / 导出 / 布局 / 树编辑 / 链接字段与宿主接线。
 
 // ---------------------------------------------------------------- 汇总
 const failed = checks.filter((c) => !c.pass)

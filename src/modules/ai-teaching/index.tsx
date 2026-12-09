@@ -4971,6 +4971,7 @@ export function AiTeachingModule({ isActive, zenLevel = 0, onZenLevelChange, pen
         workspaceId={activeWs && activeWs !== '__none__' ? activeWs : ''}
         request={viewerReq}
         onOpenInEditor={(rel) => window.dispatchEvent(new CustomEvent('kb-open-note', { detail: { relPath: rel, from: 'aiTeaching' } }))}
+        onOpenKnowledgeFile={(rel) => { void openViewerFile(rel) }}
         onOpenFullscreen={(rel) => window.dispatchEvent(new CustomEvent('kb-open-book', { detail: { relPath: rel, from: 'aiTeaching' } }))}
         onQuote={quoteFromLane}
         onFloat={floatFromCenter}

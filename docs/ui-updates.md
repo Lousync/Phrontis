@@ -3358,3 +3358,29 @@ C5 原样成立，本仓两条页签条同向而非两套规则（台账里记�
 - `tsc` web/node 0 错；`npm run build` 通过；`verify-release-notes` PASS（v3.64.1 已进 data）。
 - 静态原型（`tmp/ui-polish-3641-preview.html`，Chromium 截图）：220 / 240 宽标签与计数隐藏、280 宽恢复；旧版 220 宽复现竖排。真实 Electron 窗口待真机复核。
 - 未覆盖：Windows 真机（字体宽度差 1–2px，240px 边界可能偏一档）、用户在图标态下的识别成本（依赖 tooltip）。
+
+## 2026-12-08 · 思维导图交互升级（拖拽 / 节点链接 / 相机）+ AI 教学导图页签路由
+
+**用户反馈**：导图能用但不顺手 —— 拖动节点没有跟手反馈；节点引用只能由 AI 写、没法手动加；保存后视角跳回默认，撤销与折叠状态也被清空；AI 教学里点导图节点链接，`.json` 被当笔记打开。
+
+**根因**
+- 拖拽只有 pointer 计算，没有幽灵 / 插入线 / 自动展开 / 边缘滚屏；整个节点是手柄，右键也会进入拖拽。
+- 节点只有 `ref` 路径，没有编辑 UI；AI 教学 `RightViewer` 的 `onOpenFileRef` 直接 `openFile(rel)`，没有 `fileKind` 时一律落笔记页签。
+- `FilePane` 监听 `kb:file-saved` 并 bump `reloadSeq`：导图每次自动保存都会广播 → 重载 → 相机按 `doc` 复位、撤销栈清空。
+
+**改动**
+- `phrontis-core/src/lib/mindmap.ts`：`MindMapNode` 增加可选 `refId` / `refTitle`；`parseMindmap` 原样保留，`serializeMindmap` 保留三字段、仍剥离 `_id` / `collapsed`；`treeToList` 继续只认 `ref`（AI 旧数据走路径）。
+- `MindMapView`：拖拽幽灵 / 三区 / 自动展开 / 边缘滚屏；右键菜单 + 页面选择器 + 链接字段写入 / 移除；单击跳转 + 右侧折叠箭头 + 双击改名；相机 `viewMemory` / 折叠锚点补偿 / 搜索居中；删除底部提示条。
+- `RightViewer` / `FilePane`：新增 `onOpenKnowledgeFile` 出口，导图节点链接交给宿主的 `openViewerFile` 分派（`.json` 导图 / books / 图片 / 笔记）；`FilePane` 不再监听 `kb:file-saved`，只保留 `ws:external-change`。
+- `AiTeachingModule`：把现有 `openViewerFile` 作为 `onOpenKnowledgeFile` 传入查看器。
+
+**契约**
+- `verify-mindmap.mjs` 101/101：新增 `refId` / `refTitle` 解析 / 序列化 / `treeToList` 回退用例，静态断言 `RightViewer` 有 `onOpenKnowledgeFile`、`FilePane` 自保存不 reload；相机断言迁至 `verify-mindmap-camera.mjs`。
+- `verify-artifact-inplace` / `verify-ai-teaching-tools` / `verify-teach-toolbar-ui` 的「文件页签订阅外部写」断言同步改为只认 `ws:external-change`（自保存不重载的新契约）。
+- 帮助手册 `resources/help/思维导图.md` 补拖拽 / 链接 / 单击 / 折叠 / 相机 / 搜索；`CHANGELOG.md` 3.65.0 段已记。
+- `tsc` web/node 0 错；`npm run build` 通过（交互 UI 全部落码后需重跑）。
+
+**未覆盖 / 风险**
+- 非 md 目标（图片 / PDF / 导图）改名后仍会断链（id 含旧路径），帮助文档已写明。
+- 在编辑器里手改 html 后，AI 教学文件页签不再自动刷新（自保存不 reload 的代价），可点「重读」；图片 / 导图的外部改写仍走 `ws:external-change`。
+- Windows 真机探针（拖拽 / 右键 / 相机）由 `probe-mindmap-ui.mjs` 覆盖。

@@ -206,8 +206,8 @@ check('本会话最近产物索引（改哪一张不必猜路径）', agent.incl
 check('同路径页签原地刷新（由壳 commitArtifact 负责，宿主不再维护页签数组）',
   /mode: 'commit', fileKind/.test(teachIdx) && !teachIdx.includes('artTabsRef')
   && /const formal = findFileTab\(tabsRef\.current, rel\)/.test(viewerShell))
-check('监听外部写刷新打开中的文件页签',
-  filePane.includes('onWsExternalChange') && filePane.includes("addEventListener('kb:file-saved'")
+check('监听外部写刷新打开中的文件页签（自保存 kb:file-saved 不重载，FilePane 只认 ws:external-change）',
+  filePane.includes('onWsExternalChange') && !filePane.includes("addEventListener('kb:file-saved'")
   && read('src/modules/ai-teaching/right-viewer/NotesPane.tsx').includes("addEventListener('kb:file-saved'"))
 check('讲义同名覆盖且保留 frontmatter id', course.includes('hasQuizFence(text)') && course.includes('forceFrontmatterId(body, prevId)'))
 

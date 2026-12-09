@@ -122,9 +122,9 @@ console.log('\n=== E. 渲染侧原地刷新（2026-11-23 工件栏 → 查看器
     'E2 聚焦已有页签时 bump rev，查看器重读磁盘')
   ok(/rev: \(t\.rev \?\? 0\) \+ 1/.test(shell) && shell.includes('原地转正：`generating` / `slug` 必须摘掉'),
     'E3 占位原地转正式：摘掉 generating / slug 并 bump rev')
-  ok(/onWsExternalChange\(\(p\) => \{[\s\S]{0,200}?bump\(\)/.test(filePane)
-    && /addEventListener\('kb:file-saved', onSaved\)/.test(filePane),
-    'E4 文件页签自己订阅 ws:external-change + kb:file-saved（外部写原地重读）')
+  ok(/onWsExternalChange\(\(p\) => \{[\s\S]{0,200}?setLocalSeq\(\(n\) => n \+ 1\)/.test(filePane)
+    && !filePane.includes("addEventListener('kb:file-saved'"),
+    'E4 文件页签只订阅 ws:external-change（自保存 kb:file-saved 不重载，保撤销/折叠/相机）')
   ok(/onWsExternalChange\(\(\) => scheduleRescan\(\)\)/.test(notesPane)
     && /addEventListener\('kb:file-saved', onSaved\)/.test(notesPane),
     'E5 笔记页签的既有外部变更订阅未被改坏')

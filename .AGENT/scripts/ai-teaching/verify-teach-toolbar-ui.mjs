@@ -309,8 +309,8 @@ check('同一路径不重复开（跨笔记 / 文件页签去重）',
 check('AI 产物走 begin / commit / drop 三种模式（宿主只发请求，壳维护页签）',
   /mode: 'begin', fileKind/.test(mod) && /mode: 'commit', fileKind/.test(mod) && /mode: 'drop'/.test(mod)
   && !mod.includes('setArtTabs'))
-check('文件页签自己订阅外部写（外部改完原地重读，不靠宿主转派）',
-  pane.includes('onWsExternalChange') && pane.includes("addEventListener('kb:file-saved'"))
+check('文件页签订阅外部写（ws:external-change；自保存 kb:file-saved 不重载）',
+  pane.includes('onWsExternalChange') && !pane.includes("addEventListener('kb:file-saved'"))
 check('页签 ✕ 与头部「关闭面板」是两枚不同按钮（不会误关整个查看器）',
   /aria-label=\{`关闭 \$\{title\}`\}/.test(chrome) && /aria-label="关闭面板"/.test(chrome))
 check('其余页签没被 file 挤掉（web / notes / books / ask 仍由壳分派）',
