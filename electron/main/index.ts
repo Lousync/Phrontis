@@ -110,7 +110,7 @@ import { startSuperviseScheduler, stopSuperviseScheduler, enqueueExternalPush } 
 import { initScheduleReminders } from '../lib/scheduleReminder'
 import { initPasswordFiller, destroyPasswordFiller } from './passwordFiller'
 import { initDayPanel, disposeDayPanel, isPopoutOpen, dayPanelShortcutState } from './dayPanelWindow'
-import { registerWindowBus, broadcastDataChanged } from './windowBus'
+import { registerWindowBus, broadcastDataChanged, broadcast, BROADCAST_CHANNEL } from './windowBus'
 import { noteFocus, noteSuspended, flushAppUsageNow, startAppUsageCollector } from 'phrontis-core/appUsageStore'
 import { registerDevtoolsHandlers } from './devtools'
 import { registerUpdateHandlers } from '../lib/updateService'
@@ -155,6 +155,7 @@ import { registerNoteLoadDiagHandlers } from '../lib/noteLoadDiag'
 import { parseReaderFileArgs } from '../lib/readerArgs'
 import { flushReaderExternalStateNow } from '../lib/readerExternalState'
 import { flushAllReaders, hasOpenReaderWindows, openReaderWindow, registerReaderHandlers } from './readerWindow'
+import { disposeSettingsWindow, openSettingsWindow, validateSettingsOpenDetail } from './settingsWindow'
 import { disposeAllReaderSessions } from '../lib/readerSession'
 import { checkXdgTrash, detectStatusNotifierHost, statusNotifierHostCached } from '../lib/linuxDesktop'
 import { readClipboardFilePaths } from '../lib/clipboardFiles'
@@ -573,6 +574,8 @@ function createWindow(): void {
     mainWindow = null
     // 主窗口真正关闭（托盘「退出」路径）→ 销毁任务栏窗口，让退出流程收尾
     disposeDayPanel()
+    // 设置窗口依附主窗口存在：主窗没了还留着它 = 孤儿窗口（无宿主可回，主题/数据也不再有人改）
+    disposeSettingsWindow()
   })
 
   // 托盘常驻：点 X = 隐藏到托盘（任务栏独立存活），不退出应用；真正退出走托盘菜单
@@ -1106,6 +1109,7 @@ function registerWindowHandlers(): void {
         applyAiTeachIndexExclude()
         if (saveTimer) clearTimeout(saveTimer)
         saveTimer = setTimeout(flushSettingsToDisk, 500)
+        broadcast(BROADCAST_CHANNEL.settingsChanged, { key, value })
         return true
       }
     }
@@ -1124,7 +1128,28 @@ function registerWindowHandlers(): void {
     // Debounce write to disk — coalesce rapid setSetting calls into one write
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = setTimeout(flushSettingsToDisk, 500)
+    // 跨窗口同步（v3.67.0）：设置窗口 / 主窗口都靠这条通道即时合并 key/value，
+    // 不整量重拉（避免拖动滑块 / 拖布局时抖动）。放在写缓存与副作用之后、return true 之前。
+    broadcast(BROADCAST_CHANNEL.settingsChanged, { key, value })
     return true
+  })
+
+  // ===== 独立设置窗口（v3.67.0）=====
+  // 打开 / 聚焦设置窗口。detail 由主进程归一化（非法载荷拒绝，避免渲染层注入任意 page）。
+  ipcMain.handle('settings-window:open', (e, detail: unknown) => {
+    const normalized = validateSettingsOpenDetail(detail)
+    if (!normalized) return false
+    openSettingsWindow(normalized, winForEvent(e))
+    return true
+  })
+  // 设置窗口 → 主窗口的跨模块动作（更新说明 / 新手引导 / 打开某 Tab）：
+  // 设置窗口没有主窗口的 App 状态，动作统一转回 main:command，由 App 的 onMainCommand 消费。
+  ipcMain.on('settings-window:main-command', (_e, payload: unknown) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+    if (typeof (payload as { type?: unknown }).type !== 'string') return
+    const win = mainWindow
+    if (!win || win.isDestroyed()) return
+    win.webContents.send('main:command', payload)
   })
 
   // 清空所有数据（P7 对齐 D6）：已登记仓库整体进 OS 回收站（可还原，替代旧 rmSync 直删）+ 全局重置 → 回首启引导

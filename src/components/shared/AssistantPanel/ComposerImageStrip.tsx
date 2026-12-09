@@ -19,7 +19,7 @@ export function ComposerImageStrip({ images, onRemove, disabled = false }: {
             <button
               type="button"
               onClick={() => onRemove(im.id)}
-              title="移除图片" aria-label="移除图片"
+              data-tip="移除图片" aria-label="移除图片"
               className="absolute right-1 top-1 grid h-[18px] w-[18px] place-items-center rounded-full bg-black/65 text-[12px] leading-none text-white opacity-0 transition-opacity hover:bg-[var(--danger)] group-hover/img:opacity-100"
             >×</button>
           )}

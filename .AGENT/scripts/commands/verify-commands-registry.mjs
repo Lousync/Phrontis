@@ -49,7 +49,7 @@ check('组锚点都以 shortcuts. 开头', ganchors.every((a) => a.startsWith('s
   ganchors.filter((a) => !a.startsWith('shortcuts.')).join(' '))
 check('组标题非空', COMMAND_GROUPS.every((g) => g.label.trim().length > 0))
 
-check(`命令数 59`, COMMANDS.length === 59, `实际 ${COMMANDS.length}`)
+check(`命令数 60`, COMMANDS.length === 60, `实际 ${COMMANDS.length}`)
 
 const ids = COMMANDS.map((c) => c.id)
 check('命令 id 唯一', new Set(ids).size === ids.length,
@@ -70,7 +70,7 @@ const MODS = ['Ctrl', 'Shift', 'Alt']
 const NAMED_KEYS = [
   'Escape', 'Esc', 'Tab', 'Enter', 'Delete', 'Backspace', '空格',
   'PageUp', 'PageDown', 'Home', 'End', 'Insert',
-  '←', '→', '↑', '↓', '`', '/', '=', '-', '[', ']',
+  '←', '→', '↑', '↓', '`', '/', '=', '-', '[', ']', ',',
   'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
   'Up', 'Down', 'Left', 'Right',
 ]
@@ -98,7 +98,7 @@ for (const c of COMMANDS) {
 }
 check('键帽 token 合法（修饰键在前、末位主键、无重复/未知）', tokenBad.length === 0, tokenBad.slice(0, 6).join(' | '))
 
-check(`palette:true 的条数 15`, COMMANDS.filter((c) => c.palette).length === 15,
+check(`palette:true 的条数 16`, COMMANDS.filter((c) => c.palette).length === 16,
   `实际 ${COMMANDS.filter((c) => c.palette).length}`)
 // ★ 不变量（2026-10-13 起，kb-new 进面板后取代了原先「只标 global」的过渡口径）：
 //   非 global scope 的命令想进面板**必须声明 requires** —— 否则它会在错的上下文里出现
@@ -142,7 +142,7 @@ for (const c of COMMANDS) {
     else if (!text.includes(tok)) anchorBad.push(`${c.id}: 锚行不含指纹 "${tok}" ← ${s}（代码动了？核对锚再更新指纹）`)
   }
 }
-check(`代码锚可解析且指纹对得上（${anchorCount} 个，另有 ${docOnly} 个 doc）`, anchorBad.length === 0, anchorBad.slice(0, 6).join(' | '))
+check(`代码锚可解析且指纹对得上（${anchorCount} 个，另有 ${docOnly} 个 doc）`, anchorBad.length === 0, anchorBad.slice(0, 20).join(' | '))
 
 // ★ 指纹本身也要够具体：`@  `（纯空白）或 `@ i`（一个字母）会让 line.includes() 恒真/近乎恒真
 //   —— 形同没设防，而契约照样绿。**这两种退化都是实现时真踩过的**（空白片段被判成「全文件唯一」；

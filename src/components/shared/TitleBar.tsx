@@ -99,7 +99,7 @@ export function TitleBar() {
 
   const goSettings = () => {
     setPanelOpen(false)
-    window.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'advanced' } }))
+    window.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'about' } }))
   }
 
   // UI 优化条目1.7（Q2 拍板）：最大化后拖标题栏空白处 = 恢复窗口 + 跟随移动。

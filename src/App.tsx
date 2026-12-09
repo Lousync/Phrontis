@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Suspense, lazy } from 'react'
 import { createPortal } from 'react-dom'
 import { Bot, Command, FileSearch } from 'lucide-react'
-import type { TabName, KnowledgePage, KnowledgeCategory, KnowledgeTag, BookKind, AppNoticeInfo } from './types'
+import type { TabName, KnowledgePage, KnowledgeCategory, KnowledgeTag, BookKind, AppNoticeInfo, SettingsOpenDetail } from './types'
 
 import { labelOf as tabLabel, isTabName } from './lib/appModules'
 import { WORKBENCH_TABBAR_EXCLUDED, AI_ASSISTANT_SHORTCUT_DISABLED } from './lib/workbenchLayout'
@@ -27,7 +27,7 @@ import { useSettings } from './lib/SettingsContext'
 import { isEditingInput, allowsWorkbenchShortcut } from './lib/shortcuts'
 import { registerSelectionAskHost, type SelectionAskHost } from './lib/assistantContext'
 import { setGlobalActiveTab } from './lib/activeTab'
-import { getKnowledgePages, getKnowledgeCategories, getKnowledgeTags, workspaceGetCurrent, getReleaseNotesState, pluginListCommands, onPluginInstalledChanged, excerptList, agentTakeAdoptNotice, onAppNotice, takeAppNotices } from './lib/ipc'
+import { getKnowledgePages, getKnowledgeCategories, getKnowledgeTags, workspaceGetCurrent, getReleaseNotesState, pluginListCommands, onPluginInstalledChanged, excerptList, agentTakeAdoptNotice, onAppNotice, takeAppNotices, openSettingsWindow } from './lib/ipc'
 import { getPluginTools } from './lib/pluginService'
 import { requestPluginViewActivation, dispatchCodePluginAction } from './lib/pluginCommandBus'
 import { requestSourceDraftPrefill } from './lib/bookSourceDraftBus'
@@ -95,6 +95,7 @@ import { AssistantPanel } from './components/shared/AssistantPanel'
 import { AiChatTab } from './components/shared/AssistantPanel/ChatBody'
 import { DayPanelWindowApp } from './daypanel/DayPanelWindowApp'
 import { ReaderWindowApp } from './reader/ReaderWindowApp'
+import { SettingsWindowApp } from './settings/SettingsWindowApp'
 import { RootErrorBoundary } from './components/shared/RootErrorBoundary'
 import { WindowResizeHandles } from './components/shared/WindowResizeHandles'
 // 仅类型引用,编译期擦除,不会把 devtools 模块带进正式版 bundle
@@ -120,6 +121,11 @@ export default function App() {
   // 必须在 Vault 逻辑与全部 hooks 之前早退——阅读器窗口没有当前仓库，也不该挂主窗口的任何数据订阅。
   if (window.api.isReaderWindow) {
     return <ReaderWindowApp />
+  }
+  // 独立设置窗口（v3.67.0）：同样在全部 Vault / 主窗口 hooks 之前早退。
+  // 设置窗口不挂主窗口的 Tab / 仓库 / 助手订阅，主题与缩放由 SettingsWindowApp 自己应用。
+  if (window.api.isSettingsWindow) {
+    return <SettingsWindowApp />
   }
   // 2026-09-17 第三轮反馈：允许全部标签关闭（拍板③）→ activeTab 可为 null = 空态（无激活模块）。
   // 初始 null = settings 恢复前的空窗（占位改 null 而非 'blog'：'blog' 会被 openTabs 登记
@@ -338,6 +344,13 @@ export default function App() {
         openCommandPalette()
         return
       }
+      // Ctrl+, 打开独立设置窗口（v3.67.0）：设置已不是主窗口 Tab，走与 settings:open 同一入口。
+      // 不直接引用 openSettings（本 effect 声明在它之前，依赖数组会踩 TDZ），改派事件由监听器消费。
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
+        e.preventDefault()
+        window.dispatchEvent(new Event('settings:open'))
+        return
+      }
       // 左栏搜索态快捷键（反馈轮：顶栏搜索框删除后，Ctrl+P / Ctrl+` / Ctrl+Shift+F 全部指向左栏搜索）
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'p' || e.key === 'P' || e.key === '`')) {
         e.preventDefault()
@@ -389,6 +402,26 @@ export default function App() {
     return () => { alive = false }
   }, [palette])
 
+  /**
+   * 打开（或聚焦）独立设置窗口（v3.67.0）。
+   *
+   * 设置不再占用主窗口的整窗 Tab：这里只把「去哪一页」交给主进程，不 setActiveTab，
+   * 不登记 openTabs（WORKBENCH_TABBAR_EXCLUDED 里的 settings 身份只作为兜底保留）。
+   */
+  const openSettings = useCallback((detail?: SettingsOpenDetail) => {
+    try {
+      void openSettingsWindow(detail)
+        .then((ok) => { if (!ok) showToast({ type: 'error', message: '无法打开设置窗口' }) })
+        .catch((e) => {
+          console.warn('[settings-window] open failed:', e)
+          showToast({ type: 'error', message: '无法打开设置窗口' })
+        })
+    } catch (e) {
+      console.warn('[settings-window] open failed:', e)
+      showToast({ type: 'error', message: '无法打开设置窗口' })
+    }
+  }, [])
+
   /** 切到某模块。
    *  守卫（F-4 根治）：传入的 id 必须仍在模块清单里 —— 否则渲染层 switch 无对应 case，
    *  会得到一个**空白页**（退役模块 id 可能来自旧持久化设置 / 插件命令 / 深链）。
@@ -396,11 +429,15 @@ export default function App() {
   const openTab = useCallback((tab: TabName) => {
     // 暂不开放的功能：即使从命令面板 / 事件 / 插件命令进来，也不打开
     if (tab === 'vocab' && !VOCAB_ENTRY_ENABLED) return
+    // 设置 / 插件市场（v3.67.0）：不再占主窗口整窗 Tab，一律转独立设置窗口。
+    // 保留下面 renderModuleContent 的 case 作为兜底（旧持久化 / 深链 / 插件命令）。
+    if (tab === 'settings') { openSettings(); return }
+    if (tab === 'plugins') { openSettings({ page: 'market' }); return }
     setActiveTab(isTabName(tab) ? tab : null)
     setNoteJumpFrom(null)   // 命令面板等手动切换同样清返回 chip（与 handleTabChange 同口径）
     setSidebarOpen(true)
     setPalette(null)
-  }, [])
+  }, [openSettings])
 
   /** 插件命令执行分发（plugin-phase1-design C3）：有视图 → 切模块激活；code 插件 → 推常驻 Worker */
   const SLOT_MODULE: Record<string, TabName> = { knowledge: 'knowledge', blog: 'blog', schedule: 'schedule', aiTeach: 'aiTeaching' }
@@ -449,6 +486,7 @@ export default function App() {
     'global-search': () => setLeftSearchMode(true),
     'quick-open': () => openQuickOpen(),
     'ai-side': () => toggleWorkbenchAi(),
+    'open-settings': () => openSettings(),
     'right-panel': () => {
       if (fullWindowTab) return   // 与 Ctrl+Alt+B 同口径（App.tsx:1586）
       update('workbenchLayout', JSON.stringify({ ...wbLayout, rightCollapsed: !wbLayout.rightCollapsed }))
@@ -494,7 +532,6 @@ export default function App() {
       { id: 'recycle', label: '打开 回收站' },
       { id: 'settings', label: '打开 设置' },
       { id: 'toolbox', label: '打开 工具箱' },
-      { id: 'plugins', label: '打开 插件' },
       { id: 'help', label: '打开 帮助' },
       { id: 'releaseNotes', label: '打开 更新说明', hint: '本版做了什么' },
     ]
@@ -865,12 +902,23 @@ export default function App() {
     return () => document.removeEventListener('drop', onDrop, true)
   }, [])
 
-  // Listen for settings:open — navigate to settings tab
+  // Listen for settings:open — 打开独立设置窗口并定位到目标页（v3.67.0）。
+  // 兼容旧 detail 形状 `{ section, aiTab, anchor }`（section → page）；空 detail = 只开窗。
   useEffect(() => {
-    const handler = () => { setActiveTab('settings'); setSidebarOpen(true) }
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ page?: string; section?: string; aiTab?: string; anchor?: string }>).detail
+      // aiTab 单独出现时按 AI 工具页处理（旧调用方可能只带页签）
+      const page = detail?.page ?? detail?.section ?? (detail?.aiTab ? 'aiTools' : undefined)
+      const hasTarget = !!page || !!detail?.aiTab || !!detail?.anchor
+      openSettings(hasTarget ? {
+        page: page as SettingsOpenDetail['page'],
+        aiTab: detail?.aiTab as SettingsOpenDetail['aiTab'],
+        anchor: detail?.anchor,
+      } : undefined)
+    }
     window.addEventListener('settings:open', handler)
     return () => window.removeEventListener('settings:open', handler)
-  }, [])
+  }, [openSettings])
 
   // Listen for tab:open — 通用「打开某模块标签页」（设置页跳看板 / 对话内跳用量），detail.tab 走清单校验
   useEffect(() => {
@@ -1138,12 +1186,13 @@ export default function App() {
     return () => window.removeEventListener('ai-learn:goto', handler)
   }, [])
 
-  // Listen for plugins:open — navigate to plugins tab (e.g. 设置 → AI→Skill 跳市场)
+  // Listen for plugins:open — 插件市场已迁入设置（v3.67.0），不再切主窗口整窗 Tab。
+  // 旧 PluginsModule 保留为兜底路由，但没有可见入口。
   useEffect(() => {
-    const handler = () => { setActiveTab('plugins'); setSidebarOpen(true) }
+    const handler = () => openSettings({ page: 'market' })
     window.addEventListener('plugins:open', handler)
     return () => window.removeEventListener('plugins:open', handler)
-  }, [])
+  }, [openSettings])
 
   // AI 起草书源（S5）：主进程 builtin.booksource.draft 广播 → 切到书市 + 预填「新建书源」表单。
   // 草案先过 bookSourceDraftBus 暂存 —— 书市模块首访才挂载，广播可能早于挂载（只发事件会漏）。
@@ -1163,9 +1212,22 @@ export default function App() {
     return () => { off?.() }
   }, [])
 
-  // 接收小窗指令：日程与打卡小窗「打开任务模块/完整配置」→ 切换主窗口 Tab
+  // 接收小窗指令：日程与打卡小窗「打开任务模块/完整配置」→ 切换主窗口 Tab；
+  // v3.67.0 起同样的通道承接设置窗口发来的跨模块动作（更新说明 / 新手引导 / 打开 Tab）。
   useEffect(() => {
     const off = window.api?.onMainCommand?.((p) => {
+      if (p?.type === 'release-notes') {
+        openTab('releaseNotes')
+        return
+      }
+      if (p?.type === 'onboarding') {
+        window.dispatchEvent(new CustomEvent('onboarding:show'))
+        return
+      }
+      if (p?.type === 'tab' && typeof p.tab === 'string' && isTabName(p.tab)) {
+        openTab(p.tab)
+        return
+      }
       if (p?.type === 'switch-tab' && typeof p.tab === 'string') {
         // 番茄钟小窗「在主窗口控制」：直接激活番茄钟工具标签页（tool 参数专指，不走 toolbox 画廊中转）
         if (p.tool === 'pomodoro') {
@@ -1183,7 +1245,7 @@ export default function App() {
       }
     })
     return () => { off?.() }
-  }, [openPomodoroTab])
+  }, [openPomodoroTab, openTab])
 
   // 番茄钟外部入口（工具箱画廊 / 状态栏胶囊 / 右栏小控件「去评分」）统一激活工具标签页。
   // Provider 侧仍监听同一事件维护计时状态（预设 / 恢复），两边互不替代。
@@ -1424,6 +1486,9 @@ export default function App() {
   const handleTabChange = (tab: TabName) => {
     // 暂不开放的功能：书签 / 标签条 / 图标条任何路径都不进入
     if (tab === 'vocab' && !VOCAB_ENTRY_ENABLED) return
+    // 设置 / 插件市场（v3.67.0）：活动栏、书签、磁贴、命令面板等旧入口一律转独立设置窗口。
+    if (tab === 'settings') { openSettings(); return }
+    if (tab === 'plugins') { openSettings({ page: 'market' }); return }
     setActiveToolTab(null)  // 切回模块标签时退出工具标签（工具标签关闭走 ✕ / 落点分流）
     setActiveIntelTab(null) // 同口径：模块标签互斥退出情报文章页签（v3.12.0）
     setNoteJumpFrom(null)   // 手动切 Tab 清返回 chip（条目6 口径；chip 自身的返回点击也走这里，消费即清）

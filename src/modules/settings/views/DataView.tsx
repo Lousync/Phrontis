@@ -3,19 +3,21 @@ import {
   Download, ExternalLink, Loader2,
 } from 'lucide-react'
 import { useSettings } from '../../../lib/SettingsContext'
+import { ENCODING_OPTIONS } from '../../../lib/settings'
 import {
   showExportSaveDialog, vaultBackupExportToZip,
   vaultBackupPickArchive, vaultBackupRestoreArchive,
 } from '../../../lib/ipc'
 import { showToast } from '../../../lib/toast'
-import { NumberField } from '../components/fields/NumberField'
-import { ExportSettingsView } from './ExportSettingsView'
+import { SettingGroup, SettingsPageHeader } from '../components/SettingGroup'
+import { SettingRow } from '../components/SettingRow'
+import { SettingSelectControl } from '../components/SettingSelectControl'
+import { NumberFieldControl } from '../components/fields/NumberFieldControl'
 
 /**
- * 设置 → 数据与仓库：博客读源（灰度）+ 整仓备份恢复 + 数据导出。
- * R6 去库化收尾：旧库一次性迁移器（vaultLegacySummary/vaultImportLegacy）与
- * sqlite 快照还原（vaultBackupGetState/vaultBackupRestoreDb）已删除，
- * 备份 = 当前仓库 .knowbase/ 目录整包 zip。
+ * 设置 → 文件与数据：整仓备份恢复 / 回收站 / 导出编码（v3.67.0 行式设置项）。
+ * 备份 = 当前仓库 .knowbase/ 目录整包 zip（md/JSON/附件全量），
+ * 恢复时解压到目标目录后作为仓库打开。
  */
 export function DataView() {
   const { s, update } = useSettings()
@@ -54,47 +56,44 @@ export function DataView() {
 
   return (
     <div>
-      <h2 className="text-[15px] font-medium text-[var(--text-primary)] mb-1">数据与仓库</h2>
-      <p className="text-[12px] text-[var(--text-muted)] mb-6">整仓备份恢复与数据导出</p>
+      <SettingsPageHeader title="文件与数据" />
 
-      {/* 博客读源开关已随去库化收官退役（storageBlog 三键全部退役，博客恒 vault 文件） */}
-      <div className="mb-8" data-setting-anchor="advanced.storage">
-        <h3 className="text-[12px] font-semibold text-[var(--text-secondary)] uppercase tracking-wide mb-3">备份与恢复</h3>
-        <div className="max-w-md space-y-4">
-          <div>
-            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">整仓备份 / 恢复</label>
-            <div className="flex flex-wrap items-center gap-2">
+      <SettingGroup title="备份与恢复">
+        <SettingRow
+          anchor="advanced.storage"
+          label="整仓备份 / 恢复"
+          description="把 md、结构化数据与附件打成一个 zip；恢复时解压到目标目录。"
+          control={
+            <div className="flex w-full flex-col items-stretch gap-1.5">
               <button
                 onClick={() => void doExportFull()}
                 disabled={backupBusy}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[var(--text-primary)] border border-[var(--border-color)] rounded hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex h-[30px] items-center justify-center gap-1.5 rounded-md border border-[var(--border-color)] px-2.5 text-[12px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {backupBusy ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                导出整仓备份（zip）
+                导出整仓备份
               </button>
               <button
                 onClick={() => void doRestoreArchive()}
                 disabled={backupBusy}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[var(--text-primary)] border border-[var(--border-color)] rounded hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex h-[30px] items-center justify-center gap-1.5 rounded-md border border-[var(--border-color)] px-2.5 text-[12px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ExternalLink size={12} />
-                从备份恢复仓库（解压）
+                从备份恢复仓库
               </button>
             </div>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1 leading-relaxed">
-              备份 = 当前仓库 .knowbase/ 目录整包 zip（md/JSON/附件全量），恢复时解压到目标目录后作为仓库打开。
-            </p>
-          </div>
-        </div>
-      </div>
+          }
+        />
+      </SettingGroup>
 
       {/* 回收站 */}
-      <div className="mb-8" data-setting-anchor="data.recycleDays">
-        <h3 className="text-[12px] font-semibold text-[var(--text-secondary)] uppercase tracking-wide mb-3">回收站</h3>
-        <div className="max-w-md space-y-3">
-          <div>
-            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">保留天数</label>
-            <NumberField
+      <SettingGroup title="回收站">
+        <SettingRow
+          anchor="data.recycleDays"
+          label="保留天数"
+          description="超过保留天数的内容将被自动清除。"
+          control={
+            <NumberFieldControl
               value={s.recycleBinRetentionDays}
               onCommit={(v) => update('recycleBinRetentionDays', v)}
               min={1}
@@ -103,16 +102,33 @@ export function DataView() {
               unit="天"
               presets={[7, 30, 90, 365]}
               defaultValue={30}
+              label="回收站保留天数"
             />
-            <p className="text-[11px] text-[var(--text-muted)] mt-1.5 leading-relaxed">
-              超过保留天数的内容将自动清除。
-            </p>
-          </div>
-        </div>
-      </div>
+          }
+        />
+      </SettingGroup>
 
       {/* 导出（默认编码） */}
-      <ExportSettingsView />
+      <SettingGroup title="导出">
+        <SettingRow
+          anchor="export.encoding"
+          label="默认编码"
+          description="导出文件使用的字符编码。"
+          control={
+            <SettingSelectControl
+              label="默认导出编码"
+              value={s.exportEncoding}
+              onChange={(v) => update('exportEncoding', v)}
+              options={ENCODING_OPTIONS.map(e => ({
+                id: e.id,
+                label: e.label,
+                desc: e.desc,
+                isDefault: e.id === 'utf-8',
+              }))}
+            />
+          }
+        />
+      </SettingGroup>
     </div>
   )
 }

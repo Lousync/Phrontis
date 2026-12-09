@@ -16,6 +16,7 @@ import { AiTeachingView } from './AiTeachingView'
 import { AiToolsAdvanced } from './AiToolsAdvanced'
 import { SettingSwitch } from '../../../components/shared/SettingSwitch'
 import { HelpHint } from '../../../components/shared/HelpHint'
+import { SettingRow } from '../components/SettingRow'
 import { AiPermissionsTab } from './AiPermissionsTab'
 import { SettingsGroup } from '../components/SettingsGroup'
 import { MenuItem, MenuSep, RowMenuButton } from '../components/RowMenu'
@@ -225,29 +226,32 @@ export function AiToolsView({ initialTab }: { initialTab?: AiTab } = {}) {
    ========================================================================= */
 
 /**
- * 设置行。改造前每个开关下面都挂一行 11px 常显解释，四组加起来十几行小字 ——
- * 现在解释全部进 ⓘ，行上只剩「标签 + 控件」。行间用分隔线，不再一行一张卡。
+ * 设置行：标签 + ⓘ + 右侧控件。复用统一行式布局（固定控件列、右缘对齐）；
+ * 长解释仍走 ⓘ，行上只留标签。
  */
-function Row({ label, hint, children, divider = true, icon }: {
+function Row({ label, hint, children, icon }: {
   label: ReactNode
   hint?: ReactNode
   children: ReactNode
-  divider?: boolean
   icon?: ReactNode
 }) {
   return (
-    <div className={`flex items-center justify-between gap-3 py-2.5 ${divider ? 'border-t border-[var(--border-color)]' : ''}`}>
-      <span className="min-w-0 flex items-center gap-1.5 text-[13px] text-[var(--text-primary)]">
-        {icon ? <span className="shrink-0 text-[var(--text-muted)]">{icon}</span> : null}
-        <span className="truncate">{label}</span>
-        {hint ? <HelpHint text={hint} /> : null}
-      </span>
-      <span className="shrink-0 flex items-center gap-2">{children}</span>
-    </div>
+    <SettingRow
+      label={(
+        <span className="flex min-w-0 items-center gap-1.5">
+          {icon ? <span className="shrink-0 text-[var(--text-muted)]">{icon}</span> : null}
+          <span className="truncate">{label}</span>
+          {hint ? <HelpHint text={hint} /> : null}
+        </span>
+      )}
+      control={children}
+    />
   )
 }
 
-/** 组内列表的卡片外框（行自带 border-t，所以容器只给内边距） */
+/** 行式分组的内容卡（行自带 border-t 与内边距，容器只画外框） */
+const CARD_ROWS = 'rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)]'
+/** 自定义列表卡（MCP / Skill / 最近调用等一行一物的紧凑列表） */
 const CARD = 'rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] px-3.5'
 
 /* =========================================================================
@@ -290,13 +294,13 @@ function ChatTab({ mascots, mascotDiag }: {
 
   return (
     <div className="space-y-2">
-      {/* 回复方式（2026-10-13 按原型从「模型」页归位到这里）：
+      {/* 回复方式（2026-10-13 从「模型」页归位到这里）：
           它管的是"AI 怎么回"，不是"用哪个模型" —— 留在模型页就是混域。 */}
       <div data-setting-anchor="aiTools.stream">
         <SettingsGroup title="回复方式" summary="流式输出 · 思考过程"
           anchorIds={['aiTools.stream', 'aiTools.thinking']}>
-          <div className={CARD}>
-            <Row label="流式输出" divider={false}
+          <div className={CARD_ROWS}>
+            <Row label="流式输出"
               hint="逐字输出回复并实时显示工具调用过程；供应商不支持时自动回退。">
               <SettingSwitch checked={s.aiStreamEnabled !== false} onChange={v => { void update('aiStreamEnabled', v) }} aria-label="流式输出" />
             </Row>
@@ -313,11 +317,11 @@ function ChatTab({ mascots, mascotDiag }: {
       <div data-setting-anchor="aiTools.chat">
         <SettingsGroup title="AI 助手" summary="感知 · 上下文 · 吉祥物"
           anchorIds={['aiTools.chat', 'aiTools.perception', 'aiTools.assistantThinking', 'aiTools.ctxUsageDetail', 'aiTools.ctxWindow', 'ai.mascot']}>
-          <div className={CARD}>
+          <div className={CARD_ROWS}>
             {/* 感知模式（2026-10-13）：此前 ui:true 却无 anchor ⇒ 被 schemaKeyItems 静默排除在
                 设置搜索之外，只能在 AI 助手面板里点到。现在给出设置页落点。 */}
             <div data-setting-anchor="aiTools.perception">
-              <Row label="感知模式（发送前自动检索笔记）" divider={false}
+              <Row label="感知模式（发送前自动检索笔记）"
                 icon={<Sparkles size={14} />}
                 hint={PERCEPTION_DESC}>
                 <SettingSwitch checked={s.aiAssistantPerception === true} onChange={v => update('aiAssistantPerception', v)} aria-label="AI 助手感知模式" />
@@ -335,7 +339,7 @@ function ChatTab({ mascots, mascotDiag }: {
               <Row label="占用指示档位" icon={<Gauge size={14} />}
                 hint="输入区那一圈上下文占用的显示方式：隐藏 / 圆环 + 百分比 / 再加用量文字摘要。">
                 <select value={s.ctxUsageDetail || 'compact'} onChange={e => update('ctxUsageDetail', e.target.value)}
-                  className="px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]">
+                  className="w-full max-w-[260px] px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]">
                   <option value="off">隐藏</option>
                   <option value="compact">紧凑（圆环 + 百分比）</option>
                   <option value="detailed">详细（圆环+文字摘要）</option>
@@ -348,14 +352,14 @@ function ChatTab({ mascots, mascotDiag }: {
                 hint="0 表示不显示圆环、仅保留数字；填写所选模型的上下文窗口（如 128000）后，圆环按占用比例着色。">
                 <input type="number" min={0} step={1000} value={s.ctxWindow ?? 0}
                   onChange={e => update('ctxWindow', Math.max(0, Math.floor(Number(e.target.value) || 0)))}
-                  className="w-40 px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] text-right outline-none focus:border-[var(--accent)]" />
+                  className="w-[160px] px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] text-right outline-none focus:border-[var(--accent)]" />
               </Row>
             </div>
 
             <div data-setting-anchor="ai.mascot">
               <Row label="吉祥物" icon={<Sparkles size={14} />} hint={mascotHint}>
                 <select value={typeof s.aiMascot === 'string' ? s.aiMascot : 'auto'} onChange={e => update('aiMascot', e.target.value)}
-                  className="px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]">
+                  className="w-full max-w-[260px] px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]">
                   <option value="auto">自动（用已安装的）</option>
                   <option value="placeholder">内置占位</option>
                   {mascots.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -371,14 +375,14 @@ function ChatTab({ mascots, mascotDiag }: {
         </SettingsGroup>
       </div>
 
-      {/* 编辑器续写（2026-10-13 按原型从「模型」页归位）：
+      {/* 编辑器续写（2026-10-13 从「模型」页归位）：
           开关与"自动触发"属"怎么跑"，模型槽位在「模型 → 哪个场景用哪个模型」里。 */}
       <div data-setting-anchor="aiTools.inlineSuggest">
         <SettingsGroup title="编辑器续写" summary="内联建议 · 自动触发"
           hint="打字停顿后由 AI 续写下一句，以浅灰提示文字呈现。Tab 采纳、Esc 拒绝、Alt+A 立即请求；调用频率较高，建议在「模型」页签中单独指定成本较低、响应较快的模型。"
           anchorIds={['aiTools.inlineSuggest', 'aiTools.inlineSuggestAuto']}>
-          <div className={CARD}>
-            <Row label="启用内联建议" divider={false}>
+          <div className={CARD_ROWS}>
+            <Row label="启用内联建议">
               <SettingSwitch checked={s.aiAssistantInlineSuggest !== false} onChange={v => { void update('aiAssistantInlineSuggest', v) }} aria-label="启用内联建议" />
             </Row>
             <div data-setting-anchor="aiTools.inlineSuggestAuto"
@@ -414,14 +418,14 @@ function AgentLoopGroup() {
   const agentContextBudgetTokens = s.agentContextBudgetTokens ?? 24000
   const agentCompressionEnabled = s.agentCompressionEnabled !== false
   const agentCompressAtPercent = s.agentCompressAtPercent ?? 80
-  const numCls = 'w-24 px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] text-right outline-none focus:border-[var(--accent)]'
+  const numCls = 'w-[160px] px-2.5 py-1.5 rounded-md border border-[var(--border-color)] bg-[var(--input-bg)] text-[13px] text-[var(--text-primary)] text-right outline-none focus:border-[var(--accent)]'
 
   return (
     <SettingsGroup title="Agent 循环" summary="轮数 · 预算 · 压缩"
       hint="控制单次任务的成本与深度：思考轮数或累计 token 达到上限后自动总结收场，不丢弃已获取的信息；相互独立的工具调用会并发执行。"
       anchorIds={['aiTools.agentLoop']}>
-      <div className={CARD}>
-        <Row label="最大推理轮数" divider={false}
+      <div className={CARD_ROWS}>
+        <Row label="最大推理轮数"
           hint="达到上限后自动总结收场，不丢弃已经拿到的信息。">
           <input type="number" min={2} max={64} value={String(agentMaxRounds)}
             onChange={e => { void update('agentMaxRounds', Math.min(64, Math.max(2, Math.floor(Number(e.target.value) || 16)))) }}

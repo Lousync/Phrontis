@@ -413,9 +413,9 @@ ok(SRC_LIVE.includes('closeFootnoteTip') && SRC_LIVE.includes('destroy(): void {
 ok(SRC_MENU.includes('offsetWidth') && SRC_MENU.includes('offsetHeight'), 'C13a 菜单用 offsetWidth/Height 量（不受进场 transform 影响）')
 ok(!SRC_MENU.includes('r.width') && !SRC_MENU.includes('rect.width') && SRC_MENU.includes('window.innerWidth - w - EDGE'),
   'C13b 负向：不再拿 rect 的宽高算出屏回夹（anchor 的 rect 只用来取 left/top）')
-ok(SRC_MENU.includes('function SubMenu') && SRC_MENU.includes('if (left + w > window.innerWidth - EDGE) left = Math.max(EDGE, r.left - w + gap)'),
+ok(SRC_MENU.includes('function SubMenu') && /if \(left \+ w > window\.innerWidth - EDGE\) \{\s*left = Math\.max\(EDGE, r\.left - w \+ gap\)/.test(SRC_MENU),
   'C13c 子菜单右边放不下就翻到左侧')
-ok(SRC_MENU.includes('if (top + h > window.innerHeight - EDGE) top = window.innerHeight - EDGE - h'), 'C13d 子菜单下边放不下就上移（贴底右键不再被截）')
+ok(/if \(top \+ h > window\.innerHeight - EDGE\) \{\s*top = window\.innerHeight - EDGE - h/.test(SRC_MENU), 'C13d 子菜单下边放不下就上移（贴底右键不再被截）')
 ok(SRC_MENU.includes('overflowY') && SRC_MENU.includes('maxHeight'), 'C13e 极矮窗口兜底：子菜单内部滚动而不是整块溢出')
 {
   const hook = read('src/lib/useContextMenuPosition.ts')

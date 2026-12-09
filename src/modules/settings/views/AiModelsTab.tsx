@@ -176,7 +176,7 @@ export function AiModelsTab() {
   const assigned = SCENES.filter(sc => String(s[sc.key] ?? '').length > 0).length
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       {/* 跨系统密文的解释性提示（Linux 平台化阶段 1）。走 Collapsible + .kb-collapse（铁律 13） */}
       <Collapsible open={keyNoticeVisible} className={keyNoticeVisible ? '-my-4' : ''} innerClassName="">{() => (
         <div className="flex items-start gap-2 rounded-md border border-[var(--border-color)] bg-[var(--warning-bg)] px-3 py-2">
@@ -261,12 +261,12 @@ export function AiModelsTab() {
         )}
       </div>
 
-      {/* 场景分配表（2026-10-13 按原型新增，2026-10-14 折叠成一行）：模型本来有三层作用域
+      {/* 场景分配表（2026-10-13 新增，2026-10-14 折叠成一行）：模型本来有三层作用域
           （本会话 ＞ AI 助手 ＞ 全局默认），而设置页只露了最底层那一层 —— 另外两处各自藏在
           助手面板与对话输入区里，改了默认模型却发现某处没变时无从解释。现在收成一张表。
           ★ anchorIds 必须列全组内**每一个**可搜索锚点：折叠后内层不挂载，只声明组头那一个，
             搜「图片视觉转写模型」会滚到一个收起的分组、什么都看不见。
-          ★ 2026-11-20 按原型重做：不再收窄到 max-w-md —— 模型页是一条内容列，
+          ★ 2026-11-20 重做：不再收窄到 max-w-md —— 模型页是一条内容列，
             供应商 / 场景表与条目卡同宽（此前组头比内容卡长一截的历史问题也一并消失）。 */}
       <div data-setting-anchor="aiTools.scenes">
         <SettingsGroup
@@ -291,7 +291,7 @@ export function AiModelsTab() {
 
       {/* 免费模型标记：入口在选择器里（每个模型右侧的 ☆），不再另设手填清单 */}
 
-      {/* AI 内联建议的开关与「自动触发」已按原型归位到「对话」页签（那是"怎么跑"）；
+      {/* AI 内联建议的开关与「自动触发」已归位到「对话」页签（那是"怎么跑"）；
           它的**模型槽位**在场景分配表里（那是"用哪个模型"）。 */}
     </div>
   )
@@ -861,7 +861,7 @@ function relTime(iso?: string): string {
   return `${Math.floor(d / 86_400_000)} 天前`
 }
 
-/** 编辑区里的一行（标签定宽 + 控件），对应原型的 .f-row / .f-label / .f-ctl */
+/** 编辑区里的一行（标签定宽 + 控件），对应表单行样式 .f-row / .f-label / .f-ctl */
 function FRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center gap-2.5 py-[7px] border-t border-[var(--border-color)] first:border-t-0 first:pt-0">
@@ -972,7 +972,7 @@ function PresetPicker({ onPick, onCcSwitch }: { onPick: (id: string) => void; on
 }
 
 /**
- * 预设添加表单（2026-10-13，按原型 tmp/ai-settings-proto）。
+ * 预设添加表单（2026-10-13，按设置页表单样式落地）。
  *
  * 与端点编辑区的分工：预设已经把**地址 / 类型 / 必需的请求头**填好了，用户只剩「粘 Key」
  * （火山方舟还要补一个接入点 ID）。所以这里默认只露最少的东西，
@@ -1282,7 +1282,7 @@ function specText(providers: LlmProviderInfo[], spec: string): string {
   return `${p?.name ?? spec.slice(0, i)}${acct ? ' · ' + acct.name : ''} / ${prettyModelName(mid)}`
 }
 
-/** 「把其他槽位也改用它」的改动卡（原型 adoptCardHTML）：from → to 逐行列清，应用/撤销 */
+/** 「把其他槽位也改用它」的改动卡（adoptCard）：from → to 逐行列清，应用/撤销 */
 function AdoptCard({ who, rows, onApply, onUndo, onCancel, applied }: {
   who: string
   rows: Array<{ key: ModelSlotKey; label: string; from: string; to: string; fromText: string; toText: string; noop: boolean }>

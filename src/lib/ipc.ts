@@ -7,6 +7,7 @@ import type { ProviderQuotaView } from '../types'
 import type { UsageWindow, UsageDashboardView } from '../types'
 import type { CreateScheduleWorkflowDTO, ScheduleWorkflowCheckpointInput, ScheduleWorkflowStageInput, UpdateScheduleWorkflowDTO } from '../types'
 import type { ReaderFileMeta, ReaderReadResult, ReaderWriteResult, ReaderRangeResult, ReaderRangeBytesResult, ReaderSibling, ReaderExternalState, ReaderExternalChangePayload } from '../types'
+import type { SettingsChangedPayload, SettingsOpenDetail, SettingsWindowCommand } from '../types'
 const a = () => { if (!window.api) throw new Error('Electron API not available.'); return window.api }
 
 export const getPathForFile = (file: File): string => a().getPathForFile(file)
@@ -54,6 +55,12 @@ export const onMaximizeChange = (cb: (v: boolean) => void) => a().onMaximizeChan
 export const edgeResizeStart = (edge: string) => a().edgeResizeStart(edge)
 export const edgeResizeEnd = () => a().edgeResizeEnd()
 export const openDirDialog = () => a().openDirDialog()
+
+// ===== 独立设置窗口（v3.67.0）=====
+export const openSettingsWindow = (detail?: SettingsOpenDetail): Promise<boolean> => a().openSettingsWindow(detail)
+export const onSettingsNavigate = (cb: (detail: SettingsOpenDetail) => void): (() => void) => a().onSettingsNavigate(cb)
+export const onSettingsChanged = (cb: (p: SettingsChangedPayload) => void): (() => void) => a().onSettingsChanged(cb)
+export const sendMainCommand = (payload: SettingsWindowCommand): void => a().sendMainCommand(payload)
 
 // ===== 单文件阅读器（v3.66.0）=====
 // 只做转发；sessionId 由 preload 闭包注入，渲染层不传，也拿不到绝对路径。

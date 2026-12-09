@@ -14,7 +14,7 @@ function ChatImageThumb({ image }: { image: AgentImageRef }) {
     return () => { alive = false }
   }, [image.dataUrl, image.relPath])
   return url
-    ? <img src={url} alt={image.name || '图片'} title={image.name || undefined} data-wb="chatImageThumb"
+    ? <img src={url} alt={image.name || '图片'} data-tip={image.name || undefined} data-wb="chatImageThumb"
         className="h-[72px] w-[72px] rounded-lg border border-[var(--border-color)] object-cover" />
     : <div data-wb="chatImageThumb" className="h-[72px] w-[72px] animate-pulse rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)]" />
 }

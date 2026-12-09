@@ -134,6 +134,8 @@ export const BROADCAST_CHANNEL = {
   dayPanelToggleVisibility: 'daypanel:toggle-visibility',
   /** 主窗口全屏弹窗遮罩开合（dock 跟随压暗），载荷 `{ dim: boolean }`；渲染层发起走 'main:modal-dim' */
   mainModalDimChanged: 'main:modal-dim-broadcast',
+  /** 设置写入成功后的跨窗口同步，载荷 `{ key, value }`（v3.67.0 独立设置窗口） */
+  settingsChanged: 'settings:changed',
   /** 主进程 → 渲染层的**用户可见告警**（功能降级但进程照跑的事实），载荷 `AppNotice`
    *  —— 投递策略（队列 + 广播、渲染层按 id 去重）见 lib/appNotice.ts 头注释 */
   appNotice: 'app:notice',

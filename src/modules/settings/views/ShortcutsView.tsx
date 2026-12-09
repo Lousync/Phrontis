@@ -13,33 +13,22 @@
  * 背景与 8 组逐行对账的判据：docs/ui-updates.md §44；真源方案：docs/command-registry-plan.md。
  */
 import { COMMAND_GROUPS, commandsOfGroup } from '../../../lib/commandRegistry'
+import { SettingGroup, SettingsPageHeader } from '../components/SettingGroup'
 
 export function ShortcutsView() {
   return (
     <div>
-      <h2 className="text-[15px] font-medium text-[var(--text-primary)] mb-1">快捷键</h2>
-      <p className="text-[12px] text-[var(--text-muted)] mb-6">所有可用的键盘快捷键一览</p>
+      <SettingsPageHeader title="快捷键" />
 
-      <div className="space-y-8">
-        {COMMAND_GROUPS.map((g) => (
-          <Group key={g.id} anchor={g.anchor} label={g.label}>
+      {COMMAND_GROUPS.map((g) => (
+        <div key={g.id} data-setting-anchor={g.anchor}>
+          <SettingGroup title={g.label}>
             {commandsOfGroup(g.id).map((c) => (
               <Row key={c.id} chords={c.keys} desc={c.desc} />
             ))}
-          </Group>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function Group({ anchor, label, children }: { anchor: string; label: string; children: React.ReactNode }) {
-  return (
-    <div data-setting-anchor={anchor}>
-      <h3 className="text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wide mb-2">
-        {label}
-      </h3>
-      <div className="space-y-0.5">{children}</div>
+          </SettingGroup>
+        </div>
+      ))}
     </div>
   )
 }
@@ -52,16 +41,16 @@ function Group({ anchor, label, children }: { anchor: string; label: string; chi
  */
 function Row({ chords, desc }: { chords: string[][]; desc: string }) {
   return (
-    <div className="flex items-center justify-between py-1.5">
+    <div className="flex items-center justify-between gap-4 border-t border-[var(--border-color)] px-[18px] py-2 first:border-t-0">
       <span className="text-[13px] text-[var(--text-primary)]">{desc}</span>
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex shrink-0 items-center gap-1">
         {chords.map((g, gi) => (
           <span key={gi} className="flex items-center gap-1">
             {gi > 0 && <span className="px-0.5 text-[10px] text-[var(--text-secondary)]">/</span>}
             {g.map((k, i) => (
               <span
                 key={i}
-                className="kb-kbd px-1.5 py-0.5 text-[11px] rounded min-w-[20px] justify-center"
+                className="kb-kbd min-w-[20px] justify-center rounded px-1.5 py-0.5 text-[11px]"
               >
                 {k}
               </span>

@@ -45,7 +45,7 @@ function FileCard({ sibling, disabled, onSwitch }: {
       data-ext={sibling.ext}
       disabled={disabled}
       onClick={() => onSwitch(sibling.id)}
-      title={sibling.name}
+      data-tip={sibling.name}
       className="kb-item-in flex min-h-[37px] w-full items-center gap-2 rounded-[9px] px-2.5 py-2 text-left text-[12.5px] leading-snug text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-50"
     >
       <span className="shrink-0 opacity-70">{iconOf(sibling.ext)}</span>
@@ -86,7 +86,6 @@ export function ReaderSidebar({ meta, outline, activeOutlineIndex, switching, on
           data-tab="files"
           onClick={() => selectTab('files')}
           className={tabCls(tab === 'files')}
-          title="文件"
         >
           <Files size={14} className="opacity-85" />
           <span>文件</span>
@@ -100,7 +99,6 @@ export function ReaderSidebar({ meta, outline, activeOutlineIndex, switching, on
           data-tab="outline"
           onClick={() => selectTab('outline')}
           className={tabCls(tab === 'outline')}
-          title="大纲"
         >
           <ListTree size={14} className="opacity-85" />
           <span>大纲</span>
@@ -141,7 +139,7 @@ export function ReaderSidebar({ meta, outline, activeOutlineIndex, switching, on
                     data-wb="readerOutlineItem"
                     data-level={entry.level}
                     onClick={() => onReveal(entry.line)}
-                    title={entry.text}
+                    data-tip={entry.text}
                     style={{ paddingLeft: `${8 + (entry.level - 1) * 14}px` }}
                     className={`kb-item-in min-h-[30px] w-full overflow-hidden text-ellipsis whitespace-nowrap rounded-[5px] py-1.5 pr-2 text-left text-[12.5px] leading-[1.45] transition-colors ${
                       active

@@ -3413,3 +3413,33 @@ C5 原样成立，本仓两条页签条同向而非两套规则（台账里记�
 - 文字 EPUB 改单栏 720（正文约 620），宽窗不再双栏铺满；CBZ 固定版式保留原 fill。
 - 4× CPU 限速 + 软件光栅化下 pdf.js 主页面绘制仍可能有长任务；1× 正常。
 - 阅读器窗口底色只在开窗时读一次 settings，开窗期间切主题由渲染层覆盖，底色不跟着变。
+
+## 2026-12-09 · 独立设置窗口 + 双栏布局 + 插件中心迁入设置（v3.67.0）
+
+**用户反馈**：设置整窗占掉主窗口、改完想对照主界面还得来回切；设置项控件有的在右、有的换到下一行、宽度也不一致；插件市场是独立模块，插件设置混在插件详情里，找不到「这个插件自己的设置在哪」。
+
+**根因**
+- 设置是主窗口内的整窗 Tab（`WORKBENCH_TABBAR_EXCLUDED` 成员），打开时左右栏与页面条退场，没有独立标题栏 / 关闭按钮；跨窗口设置同步只覆盖 `theme` / `zoom` / `editorFont`，`settings:set` 不广播。
+- 设置行没有统一容器：`SettingSelect` 是「标题 + 说明 + 下方控件」，开关行是 `max-w-md`，各页还用 `max-w-md` / `max-w-xl` / `max-w-xs`，硬编码字号散落。
+- 插件市场是独立整窗模块（`src/modules/plugins/index.tsx`），插件设置通过 `contributes.settings` 内嵌在插件详情里；活动栏 / 磁贴 / 命令面板各留一份独立入口。
+- 标题栏「去设置页管理」传 `section:'advanced'`，设置侧没有这个 id，落到空白内容区。
+
+**改动**
+- 主进程：新增 `electron/main/settingsWindow.ts`（单例、非模态、关闭销毁、bounds 记忆、主题底色、缩放跟随、导航安全）；`electron/main/index.ts` 接线 `settings-window:open` / `settings-window:main-command`；`settings:set` 成功后经 `windowBus` 广播 `settings:changed`（含迁移 / 缩放 / 书市代理分支）。
+- Preload：`--settings-window` 分流，暴露 `isSettingsWindow` / `openSettingsWindow` / `onSettingsNavigate` / `onSettingsChanged` / `sendMainCommand`。
+- 渲染层：新增 `src/settings/SettingsWindowApp.tsx` + `SettingsTitleBar.tsx`，复用 `SettingsModule` 并自己 `applyAppearance` / daycycle；`App.tsx` 增加 isSettingsWindow 早退，`openTab` / `handleTabChange` 拦截 `settings` / `plugins`，设置不再登记 `openTabs`。
+- 设置壳：新增 `SettingRow` / `SettingGroup` / `SettingsNav` / `SettingsSearch` / `SettingSelectControl` / `NumberFieldControl`；`SettingsModule` 改双栏、`page` 状态、搜索只在左栏；锚点滚动 / 闪烁保留。
+- 插件中心：新增 `src/modules/settings/plugins/{registry,usePluginCenter,PluginOverviewPage,PluginMarketPage,PluginSettingsPage}.tsx`；registry 冻结 `usePluginNavGroups` / `isPluginSettingsPage` / `renderPluginSettingsPage`；插件设置锚点 `plugin:<id>:<key>`；`appModules` 的 plugins 三个入口标记全 false，`RAIL_MODULE_IDS` / `RAIL_BUTTONS` 撤掉 plugins；旧 `src/modules/plugins/index.tsx` 保留为兜底。
+- 快捷键：`src/lib/commandRegistry.ts` 新增全局 `open-settings`（`Ctrl+,`），快捷键表与帮助手册同步。
+- 帮助手册：新增《设置窗口》，更新《模块一览》（图标条 5 项、命令面板模块直达 11 项）、《快速上手》（设置入口）与《键盘快捷键》（`Ctrl+,` 行，由真源生成）。
+
+**契约**
+- 新增 `verify-settings-window.mjs` / `verify-settings-layout.mjs` / `verify-plugin-center.mjs`：单例窗口 / 广播 / 早退拦截 / 260px 网格 / 760px 内容列 / 232px 左栏 / 搜索在左栏 / registry 冻结接口 / 锚点 / 市场状态 / §9.5 文案负向断言；三条均全绿（74 / 45 / 55）。
+- 同步 `verify-startup-tab`（磁贴与命令面板去掉 plugins、图标条 4 项，26 PASS）、`verify-workbench-shell`（rail 断言 + N12 窗口，275 PASS）、`verify-shortcuts-table`（Ctrl+,，64/64 PASS）、`verify-commands-registry`（命令数 60 / palette 16 / 键帽 `,` / 手册表格）。
+
+**未覆盖 / 风险**
+- `npm run build`、`verify-all-p0`、help retrieval 由主会话统一跑；Windows 真机需验收设置窗口拖动 / 最大化 / 主题切换 / 插件安装卸载。
+- 已知契约红：`verify-plugin-icons` 命中插件中心组图标用了 `Puzzle`（应换 `PluginIcon`）。
+- `verify-commands-registry` 已由 A 线重算代码锚，当前 PASS；`verify-commands-render.mjs` 在 Linux 下找不到 Windows 版 esbuild，属环境限制，未在本次运行。
+- 设置窗口内的表单没有跨窗口「未提交草稿」概念：关闭即销毁，依赖各设置项自身的即时保存。
+- 插件中心复用现有 IPC 与确认弹层，未新增插件 API v2 的 `settingsPage` 插槽。

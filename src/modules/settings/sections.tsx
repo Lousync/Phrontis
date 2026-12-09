@@ -13,6 +13,30 @@ import type { AiTab, SettingsSection } from '../../lib/settings'
 
 export type { AiTab, SettingsSection }
 
+/**
+ * 设置左栏可路由的页面 id（v3.67.0 独立设置窗口，冻结接口见方案 §10.1）。
+ * 应用设置为 `SettingsSection`；插件中心三页与单插件设置页由
+ * `src/modules/settings/plugins/registry.tsx` 分发（C 线）。
+ */
+export type { SettingsPageId } from '../../types'
+
+/**
+ * 左栏插件导航项（B/C 冻结契约 §10.1 的结构副本）。
+ * 运行时数据由 C 的 `registry.tsx` 提供；B 侧组件只依赖结构，不反向依赖插件实现。
+ */
+export interface SettingsPluginNavItem {
+  id: string
+  label: string
+  icon?: React.ReactNode
+  badge?: string
+  status?: 'on' | 'off'
+}
+
+export interface SettingsPluginNavGroup {
+  label: string
+  items: SettingsPluginNavItem[]
+}
+
 /** Schema 中某项的元数据类型（settings.ts 内联） */
 export interface SchemaItemMeta {
   type: string
@@ -61,17 +85,27 @@ export interface SettingItem {
   aiTab?: AiTab
 }
 
+/**
+ * 左栏导航顺序（v3.67.0 §4）：通用 → 外观 → 编辑器与阅读 → 文件与数据 →
+ * 安全与隐私 → AI → 快捷键 → 模块 → 关于。
+ * 顺序同时是搜索结果的同分排序依据，改顺序请一起看 `searchSettings` 的 tie-break。
+ */
 export const SECTIONS: SectionDef[] = [
-  { id: 'appearance', label: '外观',   icon: <Palette size={16} />,            keywords: ['外观', '主题', 'theme', '界面', '样式', '皮肤', '布局', '图标', '密度', '删除动画'] },
-  { id: 'editor',     label: '编辑器与阅读', icon: <Type size={16} />,         keywords: ['编辑器', 'editor', '阅读', 'pdf', '编写', '输入', '字体', '行号', '自动保存'] },
-  { id: 'general',    label: '通用与行为', icon: <SlidersHorizontal size={16} />, keywords: ['通用', '行为', '启动', '缩放', 'zoom', '外壳', 'workbench', '界面'] },
-  { id: 'data',       label: '数据与仓库', icon: <Database size={16} />,       keywords: ['数据', '仓库', '存储', '备份', '导出', '回收站', 'vault', '博客读源'] },
-  { id: 'security',   label: '安全与隐私', icon: <ShieldCheck size={16} />,   keywords: ['安全', '隐私', '删除确认', '插件安全', '签名', '密钥'] },
-  { id: 'aiTools',    label: 'AI',        icon: <Bot size={16} />,            keywords: ['AI', '工具', 'agent', '智能体', 'ai', '助手', '模型', 'mcp', 'skill', 'AI 工具'] },
-  { id: 'shortcuts',  label: '快捷键',    icon: <Keyboard size={16} />,       keywords: ['快捷键', 'shortcut', '键盘', 'keyboard', '按键'] },
-  { id: 'modules',    label: '模块设置',  icon: <Boxes size={16} />,          keywords: ['模块', '博客', 'blog', '日程', '提醒', '打卡', '导出', '错题', '高级'] },
-  { id: 'about',      label: '关于',      icon: <Info size={16} />,           keywords: ['关于', '更新', '版本', '升级', '镜像', '引导', 'about', 'update'] },
+  { id: 'general',    label: '通用',       icon: <SlidersHorizontal size={16} />, keywords: ['通用', '行为', '启动', '缩放', 'zoom', '外壳', 'workbench', '界面'] },
+  { id: 'appearance', label: '外观',       icon: <Palette size={16} />,            keywords: ['外观', '主题', 'theme', '界面', '样式', '皮肤', '布局', '图标', '密度', '删除动画'] },
+  { id: 'editor',     label: '编辑器与阅读', icon: <Type size={16} />,            keywords: ['编辑器', 'editor', '阅读', 'pdf', '编写', '输入', '字体', '行号', '自动保存'] },
+  { id: 'data',       label: '文件与数据', icon: <Database size={16} />,          keywords: ['数据', '仓库', '存储', '备份', '导出', '回收站', 'vault', '博客读源'] },
+  { id: 'security',   label: '安全与隐私', icon: <ShieldCheck size={16} />,       keywords: ['安全', '隐私', '删除确认', '插件安全', '签名', '密钥'] },
+  { id: 'aiTools',    label: 'AI',        icon: <Bot size={16} />,                keywords: ['AI', '工具', 'agent', '智能体', 'ai', '助手', '模型', 'mcp', 'skill', 'AI 工具'] },
+  { id: 'shortcuts',  label: '快捷键',    icon: <Keyboard size={16} />,           keywords: ['快捷键', 'shortcut', '键盘', 'keyboard', '按键'] },
+  { id: 'modules',    label: '模块',      icon: <Boxes size={16} />,              keywords: ['模块', '博客', 'blog', '日程', '提醒', '打卡', '导出', '错题', '高级'] },
+  { id: 'about',      label: '关于',      icon: <Info size={16} />,               keywords: ['关于', '更新', '版本', '升级', '镜像', '引导', 'about', 'update'] },
 ]
+
+/** 页面 id 是否属于应用设置（插件中心页不是） */
+export function isAppSettingsPage(page: string): page is SettingsSection {
+  return SECTIONS.some(s => s.id === page)
+}
 
 export const SECTION_MAP: Record<SettingsSection, SectionDef> =
   SECTIONS.reduce((acc, s) => { acc[s.id] = s; return acc }, {} as Record<SettingsSection, SectionDef>)

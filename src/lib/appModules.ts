@@ -48,8 +48,9 @@ export interface AppModuleDef {
 export const APP_MODULES = [
   // 2026-09-20 阶段四：editor 模块整体退役（能力已并入笔记区）
   // bar 标记（2026-09-29 对齐）：knowledge/blog/schedule/toolbox 是「工作台内」模块
-  // （入口在左栏书签，不占图标条）；moments/aiTeaching/plugins/bookMarket/recycle 是
+  // （入口在左栏书签，不占图标条）；moments/aiTeaching/bookMarket/recycle 是
   // 「图标条上的整窗模块」。真源 = RAIL_MODULE_IDS，契约 C1d2 锁一致。
+  // v3.67.0：plugins 仅保留 TabName 路由身份（旧深链 / 插件命令兜底），独立入口整体迁入设置窗口。
   { id: 'knowledge', label: '笔记', bar: false, tile: true, palette: true },
   { id: 'blog', label: '博客', bar: false, tile: true, palette: true },
   { id: 'schedule', label: '日程', bar: false, tile: true, palette: true },
@@ -71,7 +72,9 @@ export const APP_MODULES = [
   { id: 'vocab', label: '背单词', bar: false, tile: true, palette: true },
   // v3.12.0 情报：工作台内模块（左栏书签进，同笔记/日程形态；docs/intel-module-plan.md §6.1）
   { id: 'intel', label: '情报', bar: false, tile: true, palette: true },
-  { id: 'plugins', label: '插件', bar: true, tile: true, palette: true },
+  // v3.67.0：插件市场迁入独立设置窗口。保留路由身份（旧深链 / plugins:open 兜底），
+  // 但不再有独立入口（bar / tile / palette 全 false）；openTab('plugins') 在 App 层转设置市场。
+  { id: 'plugins', label: '插件', bar: false, tile: false, palette: false },
   // 2026-09-22 书市（S4）：左栏独立整窗模块，与工具箱 / 插件平级（方案 §1.2 第 5 条、拍板 ⑤）。
   // 排在 bar 段末尾是有意的 —— 活动栏图标条（ActivityBar 的 RAIL_BUTTONS）按同一顺序追加，
   // 现有四项的位置一个不动。
@@ -152,7 +155,7 @@ function parseIdList(raw: string | undefined, fallback: TabName[]): string[] {
  * 唯一承载 —— 旧 `activityBarOrder` / `activityBarHidden` 已随旧八模块图标条退役删除）。
  * `ActivityBar` 的图标表按 id 取，成员与顺序一律来自这里。
  */
-export const RAIL_MODULE_IDS: TabName[] = ['recycle', 'plugins', 'moments', 'bookMarket', 'usage']
+export const RAIL_MODULE_IDS: TabName[] = ['recycle', 'moments', 'bookMarket', 'usage']
 
 /**
  * 图标条顶部固定组（2026-11-14 看板首页重做）：看板 → 工作台 → AI 教学，与下面的

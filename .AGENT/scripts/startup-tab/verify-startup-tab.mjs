@@ -171,11 +171,12 @@ if (railIds === null) {
   // 2026-09-22 书市：4 → 5 项（bookMarket **追加在末尾**，现四项位置不动）
   // 2026-10-16 用量 v3.9.0：5 → 6 项（usage **追加在末尾**）
   // 2026-11-14 看板首页重做：AI 教学升为图标条**顶部固定三枚**之一（看板 / 工作台 / AI 教学），
-  // 不再参与可拖拽面板 —— RAIL_BUTTONS 只剩功能面板 5 项。
-  ok(railIds.join(',') === 'recycle,plugins,moments,bookMarket,usage',
-    'C1 ActivityBar RAIL_BUTTONS 覆盖 5 项（回收站/插件市场/动态 + 书市 + 用量；看板与 AI 教学在顶部固定组）', `实际 ${railIds.join(',')}`)
+  // 不再参与可拖拽面板 —— RAIL_BUTTONS 只剩功能面板（v3.67.0 起 4 项）。
+  // 2026-12-09 v3.67.0：插件市场迁入设置，图标条撤掉 plugins → 功能面板 4 项。
+  ok(railIds.join(',') === 'recycle,moments,bookMarket,usage',
+    'C1 ActivityBar RAIL_BUTTONS 覆盖 4 项（回收站/动态 + 书市 + 用量；插件市场已迁入设置）', `实际 ${railIds.join(',')}`)
 }
-ok(/data-tip="设置"/.test(srcBar), 'C1b 图标条底部设置按钮存在（直开设置标签页）')
+ok(/data-tip="设置"/.test(srcBar), 'C1b 图标条底部设置按钮存在（v3.67.0 起打开独立设置窗口）')
 checkCover('C3 tiles.tsx TILE_META 覆盖全部可作磁贴模块', keysOfRecord(srcTiles, 'TILE_META'), TILE_MODULE_IDS)
 
 /* ================= D. normalizeModuleId ================= */
@@ -189,7 +190,7 @@ console.log('\n=== G. v3.4.0 口径快照（锁定新顺序，防后续误动）
 // 2026-10-15 v3.9.0：+aiAssistant（紧随 aiTeaching，工作台内模块，tile:true）。
 // 2026-10-16 v3.9.0：+usage（追加在 bookMarket 后，整窗独占模块，tile:true）。
 const V340_TILE_ORDER = ['knowledge', 'blog', 'schedule', 'moments', 'aiTeaching', 'aiAssistant', 'toolbox',
-  'terminal', 'accounting', 'vocab', 'intel', 'plugins', 'bookMarket', 'usage', 'recycle', 'help', 'releaseNotes', 'settings']
+  'terminal', 'accounting', 'vocab', 'intel', 'bookMarket', 'usage', 'recycle', 'help', 'releaseNotes', 'settings']
 ok(TILE_MODULE_IDS.join(',') === V340_TILE_ORDER.join(','),
   'G1 磁贴模块清单与 v3.4.0 口径一致', `\n     期望 ${V340_TILE_ORDER.join(',')}\n     实际 ${TILE_MODULE_IDS.join(',')}`)
 
@@ -199,8 +200,10 @@ ok(TILE_MODULE_IDS.join(',') === V340_TILE_ORDER.join(','),
 // 命令面板快照（palette:true；bookshelf/aiChat/graph 刻意不进面板——只能由工作台入口产生；editor 已退役）
 // 2026-10-08 v3.5.0：+terminal +accounting（同上面 G1）。
 // 2026-10-16 v3.9.0：+usage（整窗独占模块但 palette:true，可在命令面板直达）。
+// 2026-12-09 v3.67.0：插件市场迁入设置，plugins 的 bar/tile/palette 全 false ——
+// 独立「插件」入口从图标条 / 磁贴 / 命令面板一并撤出（设置里的 market 页承接）。
 const V340_PALETTE = ['knowledge', 'blog', 'schedule', 'moments', 'aiTeaching', 'toolbox',
-  'terminal', 'accounting', 'vocab', 'intel', 'plugins', 'bookMarket', 'usage', 'recycle', 'help', 'settings']
+  'terminal', 'accounting', 'vocab', 'intel', 'bookMarket', 'usage', 'recycle', 'help', 'settings']
 const newPalette = PALETTE_MODULES.map((m) => m.id)
 ok(newPalette.join(',') === V340_PALETTE.join(','),
   'G3 命令面板清单与 v3.4.0 口径一致（desktop/user 已移除，三个新 Tab 不进面板）',

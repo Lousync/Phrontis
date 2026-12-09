@@ -1388,7 +1388,7 @@ export function MindMapView({ relPath, showExport, showSource, view, onViewChang
                       {linked && (
                         <span
                           data-mm-link-badge
-                          title={linkTitle(n)}
+                          data-tip={linkTitle(n)}
                           aria-label={linkTitle(n)}
                           className="absolute -top-1.5 -right-1.5 z-[3] grid h-3 w-3 place-items-center rounded-full bg-[var(--accent)] text-white shadow-[0_0_0_2px_var(--bg-primary)]"
                         >
@@ -1401,7 +1401,7 @@ export function MindMapView({ relPath, showExport, showSource, view, onViewChang
                           type="button"
                           data-mm-toggle
                           data-mm-no-drag
-                          title={n.collapsed ? `展开（${hiddenCount}）` : '折叠'}
+                          data-tip={n.collapsed ? `展开（${hiddenCount}）` : '折叠'}
                           aria-label={n.collapsed ? `展开（${hiddenCount}）` : '折叠'}
                           onPointerDown={e => e.stopPropagation()}
                           onClick={e => { e.stopPropagation(); toggleFold(n) }}

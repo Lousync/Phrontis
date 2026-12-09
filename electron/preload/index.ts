@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { SettingsChangedPayload, SettingsOpenDetail, SettingsWindowCommand } from '../../src/types'
 
 const isFillPopup = process.argv.includes('--fill-popup-window')
 const fillTheme = isFillPopup
@@ -13,6 +14,34 @@ const isDayPanel = process.argv.includes('--day-panel-window')
 const isReaderWindow = process.argv.includes('--reader-window')
 const readerSessionArg = process.argv.find(a => a.startsWith('--reader-session='))
 const readerSessionId = readerSessionArg ? readerSessionArg.slice('--reader-session='.length) : ''
+
+// 独立设置窗口（v3.67.0）：真正的分流靠这个标记；URL 里的 #/settings 只是形态。
+const isSettingsWindow = process.argv.includes('--settings-window')
+
+// ── `settings:navigate` 预缓冲（v3.67.0）────────────────────────────────────
+// 主进程在 `dom-ready` 就把导航目标发过来，而渲染层要等 SettingsWindowApp 挂载后
+// 才订阅 —— 直接 `ipcRenderer.on` + 回调会丢掉这一拍（表象：从「AI 未配模型」进设置
+// 窗口落在外观页）。preload 在页面脚本之前执行，这里先接住、订阅时再回放。
+const settingsNavigateBuffer: SettingsOpenDetail[] = []
+const settingsNavigateSubs = new Set<(detail: SettingsOpenDetail) => void>()
+let settingsNavigateWired = false
+function wireSettingsNavigate(): void {
+  if (settingsNavigateWired) return
+  settingsNavigateWired = true
+  ipcRenderer.on('settings:navigate', (_e, detail: SettingsOpenDetail | undefined) => {
+    const payload: SettingsOpenDetail = detail && typeof detail === 'object' ? detail : {}
+    if (settingsNavigateSubs.size === 0) {
+      settingsNavigateBuffer.push(payload)
+      // 只保留最近几条：正常只会有一条；防主进程异常重复推送时无界增长
+      if (settingsNavigateBuffer.length > 8) settingsNavigateBuffer.shift()
+      return
+    }
+    for (const cb of [...settingsNavigateSubs]) {
+      try { cb(payload) } catch { /* 单个订阅者出错不影响其余 */ }
+    }
+  })
+}
+if (isSettingsWindow) wireSettingsNavigate()
 
 // ── `kb:data-changed` 单点扇出（B-20，2026-09-22）──────────────────────────────
 // 改前：`onDataChanged` 每调一次就 `ipcRenderer.on(...)` 一次 ⇒ **订阅者数 = 同屏挂载的
@@ -74,6 +103,28 @@ const api = {
   edgeResizeEnd: () => ipcRenderer.invoke('window:edgeResizeEnd'),
   isAlwaysOnTop: () => ipcRenderer.invoke('window:isAlwaysOnTop'),
   reloadWindow: () => ipcRenderer.invoke('window:reload'),
+  // ===== 独立设置窗口（v3.67.0）=====
+  isSettingsWindow,
+  openSettingsWindow: (detail?: SettingsOpenDetail) => ipcRenderer.invoke('settings-window:open', detail),
+  onSettingsNavigate: (cb: (detail: SettingsOpenDetail) => void) => {
+    wireSettingsNavigate()
+    settingsNavigateSubs.add(cb)
+    if (settingsNavigateBuffer.length > 0) {
+      const pending = settingsNavigateBuffer.splice(0, settingsNavigateBuffer.length)
+      for (const detail of pending) {
+        try { cb(detail) } catch { /* 单个订阅者出错不影响其余 */ }
+      }
+    }
+    return () => { settingsNavigateSubs.delete(cb) }
+  },
+  onSettingsChanged: (cb: (p: SettingsChangedPayload) => void) => {
+    const handler = (_e: unknown, p: SettingsChangedPayload) => cb(p)
+    ipcRenderer.on('settings:changed', handler)
+    return () => { ipcRenderer.removeListener('settings:changed', handler) }
+  },
+  sendMainCommand: (payload: SettingsWindowCommand) => {
+    ipcRenderer.send('settings-window:main-command', payload)
+  },
   getSetting: (key: string) => ipcRenderer.invoke('settings:get', key),
   getAllSettings: () => ipcRenderer.invoke('settings:getAll'),
   setSetting: (key: string, value: unknown) => ipcRenderer.invoke('settings:set', key, value),

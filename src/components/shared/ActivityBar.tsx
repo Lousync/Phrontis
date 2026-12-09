@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { TabName } from '../../types'
 import { Trash2, FlaskConical, GraduationCap, Check } from 'lucide-react'
-import { MomentsIcon, SettingsIcon, PluginIcon, BookMarketIcon, UsageIcon, DashboardIcon, WorkbenchIcon } from './ModuleIcons'
+import { MomentsIcon, SettingsIcon, BookMarketIcon, UsageIcon, DashboardIcon, WorkbenchIcon } from './ModuleIcons'
 import { WORKBENCH_TABBAR_EXCLUDED } from '../../lib/workbenchLayout'
 import { railHiddenIds, railOrder, railVisibleOrder } from '../../lib/appModules'
 import { useSettings } from '../../lib/SettingsContext'
@@ -54,14 +54,10 @@ const DRAG_THRESHOLD = 4
 /** 图标条可排序 / 可隐藏的按钮。**成员真源是 `appModules.RAIL_MODULE_IDS`**，本表只补图标与名称
  *  （契约 `verify-workbench-shell` 双向断言两侧 id 集一致，防漂移）。
  *
- *  2026-09-17：插件市场由「拼图块」改为「包裹箱」—— 22px 下箱子的轮廓比多块拼图更清楚，
- *  语义也更贴「插件市场里取件」。但**没有放弃跟随**：这枚仍走 PluginIcon（StyleAware），
- *  选「手绘」包 = ModuleIcons 的手绘箱子，选「经典细线」包 = lucide Package，
- *  两包形状同构、画法有别 —— 切设置时看得出来变了，又不会认成另一个模块。
- *  同源的还有桌面磁贴的「插件」卡片与设置→外观的图标预览（都经 moduleId 'plugins'）。 */
+ *  v3.67.0：插件市场迁入独立设置窗口，图标条不再有 plugins 按钮；
+ *  设置窗口内仍用 PluginIcon（StyleAware）作为插件条目图标。 */
 const RAIL_BUTTONS: { id: TabName; label: string; icon: (size: number) => React.ReactNode }[] = [
   { id: 'recycle', label: '回收站', icon: (s) => <Trash2 size={s} /> },
-  { id: 'plugins', label: '插件市场', icon: (s) => <PluginIcon size={s} /> },
   { id: 'moments', label: '动态', icon: (s) => <MomentsIcon size={s} /> },
   // 2026-09-22 书市（方案 §1.2 第 5 条 / 拍板 ⑤）：左栏独立整窗模块，与工具箱 / 插件平级。
   // **追加在末尾**（不动现四项的位置）：这排是固定清单，位置本身没有语义，

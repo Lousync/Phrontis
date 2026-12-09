@@ -1,21 +1,20 @@
 import { useSettings } from '../../../lib/SettingsContext'
-import { SettingSelect } from '../components/SettingSelect'
+import { SettingGroup } from '../components/SettingGroup'
+import { SettingRow } from '../components/SettingRow'
+import { SettingSelectControl } from '../components/SettingSelectControl'
 
 export function ScheduleView() {
   const { s, update } = useSettings()
 
   return (
-    <div>
-      <h2 className="text-[15px] font-medium text-[var(--text-primary)] mb-1">日程</h2>
-      <p className="text-[12px] text-[var(--text-muted)] mb-4">
-        日程模块打开时停在哪个视图，以及日历默认用日 / 周 / 月 / 季哪一档。
-      </p>
-
-      <div className="space-y-7 max-w-xl">
-        <div data-setting-anchor="schedule.defaultView">
-          <SettingSelect
-            title="默认视图"
-            description="打开日程模块时默认停留的视图；在模块里切换后也会记住。"
+    <SettingGroup title="日程">
+      <SettingRow
+        anchor="schedule.defaultView"
+        label="默认视图"
+        description="打开日程模块时停留的视图；在模块里切换后也会记住。"
+        control={
+          <SettingSelectControl
+            label="日程默认视图"
             value={s.scheduleView}
             onChange={v => update('scheduleView', v)}
             options={[
@@ -27,12 +26,15 @@ export function ScheduleView() {
               { id: 'done', label: '已完成', desc: '已完成任务' },
             ]}
           />
-        </div>
-
-        <div data-setting-anchor="schedule.calendarMode">
-          <SettingSelect
-            title="日历默认模式"
-            description="进入日历视图时默认显示的粒度。"
+        }
+      />
+      <SettingRow
+        anchor="schedule.calendarMode"
+        label="日历默认模式"
+        description="进入日历视图时默认显示的粒度。"
+        control={
+          <SettingSelectControl
+            label="日历默认模式"
             value={s.scheduleCalendarMode}
             onChange={v => update('scheduleCalendarMode', v)}
             options={[
@@ -42,8 +44,8 @@ export function ScheduleView() {
               { id: 'quarter', label: '季', desc: '14 周工作流泳道' },
             ]}
           />
-        </div>
-      </div>
-    </div>
+        }
+      />
+    </SettingGroup>
   )
 }

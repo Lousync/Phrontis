@@ -1623,7 +1623,7 @@ export function EpubReaderView({
       >
         <PanelLeft size={15} />
       </button>
-      <span className="max-w-[30%] shrink-0 truncate text-[var(--text-primary)]" title={displayName}>{title}</span>
+      <span className="max-w-[30%] shrink-0 truncate text-[var(--text-primary)]" data-tip={displayName} aria-label={displayName}>{title}</span>
       <div className="min-w-0 flex-1 text-center">
         <span data-wb="epubChapter" className="inline-block max-w-full truncate align-middle text-[var(--text-tertiary)]">{chapter}</span>
       </div>

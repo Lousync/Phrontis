@@ -3,6 +3,7 @@
 import type { DictLookupResult, DictStatus, DictWordEntry, DictExchange, TranslateMode, TranslateInvokeRequest, TranslateInvokeResult } from '../lib/translateTypes'
 import type { GraphIndexData, GraphViewConfig } from '../lib/graphTypes'
 import type { SummaryKind } from '../lib/summary'
+import type { AiTab, SettingsSection } from '../lib/settings'
 import type { ScheduleRecurring, ScheduleStageStatus, ScheduleWorkflow, ScheduleWorkflowStage, ScheduleWorkflowCheckpoint, ScheduleWorkflowCheckpointInput, ScheduleWorkflowStageInput, CreateScheduleWorkflowDTO, UpdateScheduleWorkflowDTO } from 'phrontis-core/types/schedule'
 import type { AccountingAccount, AccountingRecurring, AccountingType, AccountingRecurringMode, AccountingTransaction, AccountingTxType } from 'phrontis-core/types/accounting'
 import type { VocabDayRecord, VocabReviewOptions, VocabReviewResult, VocabSessionInput } from 'phrontis-core/kbStore/vocabVaultRepo'
@@ -574,7 +575,7 @@ export interface UserImportData {
   avatarBase64?: string | null
   passwordHash?: string
 }
-export type { AppSettings, SettingsKey, SettingsValue } from '../lib/settings'
+export type { AppSettings, SettingsKey, SettingsValue, SettingsSection, AiTab } from '../lib/settings'
 
 // schedule
 export interface ScheduleTodo {
@@ -2852,6 +2853,34 @@ export interface NoteLoadMissDiag {
   logPath: string
 }
 
+// ===== 独立设置窗口（v3.67.0）=====
+// 冻结接口（方案 §5.4 / §10.1）：B / C 只读，A 维护。
+// SettingsPageId 里保留 9 个应用设置页 + 插件中心三页 + 每个插件自己的设置页。
+export type SettingsPageId =
+  | SettingsSection
+  | 'market'
+  | 'core-plugins'
+  | 'third-party'
+  | `plugin:${string}`
+
+export interface SettingsOpenDetail {
+  page?: SettingsPageId
+  aiTab?: AiTab
+  anchor?: string
+}
+
+export interface SettingsChangedPayload {
+  key: string
+  value: unknown
+}
+
+/** 设置窗口 → 主窗口的跨模块动作（更新说明 / 新手引导 / 打开某 Tab） */
+export interface SettingsWindowCommand {
+  type: 'release-notes' | 'onboarding' | 'tab'
+  tab?: string
+  detail?: unknown
+}
+
 export interface ElectronAPI {
   /**
    * 宿主平台（'win32' / 'linux' / 'darwin' …，来自主进程 process.platform）。
@@ -3453,7 +3482,18 @@ export interface ElectronAPI {
   onDayPanelStateChanged: (cb: (s: { detached: boolean }) => void) => () => void
   onDayPanelToggleVisibility: (cb: () => void) => () => void
   dayPanelOpenInMain: (tab: string, tool?: string) => void
-  onMainCommand: (cb: (payload: { type: string; tab?: string; tool?: string }) => void) => () => void
+  onMainCommand: (cb: (payload: { type: string; tab?: string; tool?: string; detail?: unknown }) => void) => () => void
+  // ===== 独立设置窗口（v3.67.0）=====
+  /** 当前窗口是否设置窗口（preload 从 additionalArguments 读取；主窗口 false） */
+  isSettingsWindow: boolean
+  /** 打开（或聚焦）独立设置窗口；detail 为空 = 停在当前页 */
+  openSettingsWindow: (detail?: SettingsOpenDetail) => Promise<boolean>
+  /** 主窗口 / 其它入口要求设置窗口导航到某页（detail 为空 = 仅聚焦） */
+  onSettingsNavigate: (cb: (detail: SettingsOpenDetail) => void) => () => void
+  /** 设置写入成功后的跨窗口 key/value 广播（主进程 settings:changed） */
+  onSettingsChanged: (cb: (p: SettingsChangedPayload) => void) => () => void
+  /** 设置窗口 → 主窗口的跨模块动作（更新说明 / 新手引导 / 打开某 Tab） */
+  sendMainCommand: (payload: SettingsWindowCommand) => void
   /** 主窗口全屏弹窗遮罩开合上报 → dock 小窗跟随压暗（主窗渲染层发起，见 lib/mainDimSync.ts） */
   mainModalDimNotify: (dim: boolean) => void
   onMainModalDim: (cb: (dim: boolean) => void) => () => void

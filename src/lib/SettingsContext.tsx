@@ -27,6 +27,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('settings-imported', handler)
   }, [])
 
+  // 跨窗口设置同步（v3.67.0）：主进程 settings:set 成功后广播 { key, value }，
+  // 这里按 key 合并 —— 不整量 getSettings 重拉，避免高频拖动 / 布局写入时抖动。
+  // 旧 dataNotify('settings') 保留给 Reader / DayPanel 继续全量重拉（见 update）。
+  useEffect(() => {
+    const off = window.api?.onSettingsChanged?.(({ key, value }) => {
+      setS(prev => (key in prev ? ({ ...prev, [key]: value } as AppSettings) : prev))
+    })
+    return () => off?.()
+  }, [])
+
   const update = useCallback(<K extends SettingsKey>(key: K, value: AppSettings[K]) => {
     setS(prev => ({ ...prev, [key]: value }))
     setSetting(key, value)

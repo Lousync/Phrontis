@@ -120,7 +120,7 @@ const srcBlog = stripComments(read('src/modules/blog/index.tsx'))
 // 工具箱入口移右栏上部，与 startup-tab 契约 C1 互为镜像）
 const railM = srcBar.match(/const\s+RAIL_BUTTONS[\s\S]*?=\s*\[([\s\S]*?)\n\]/)
 const railIds = railM ? [...railM[1].matchAll(/id:\s*'([A-Za-z][\w]*)'/g)].map((x) => x[1]) : null
-ok(railIds?.join(',') === 'recycle,plugins,moments,bookMarket,usage', 'C1 图标条 RAIL_BUTTONS = 回收站/插件市场/动态/书市/用量（2026-11-14 AI 教学升为顶部固定枚）', railIds ? `实际 ${railIds.join(',')}` : '抠不到')
+ok(railIds?.join(',') === 'recycle,moments,bookMarket,usage', 'C1 图标条 RAIL_BUTTONS = 回收站/动态/书市/用量（v3.67.0 插件市场迁入设置后撤出）', railIds ? `实际 ${railIds.join(',')}` : '抠不到')
 ok(/data-tip="看板"/.test(srcBar) && /data-tip="工作台"/.test(srcBar) && /data-tip="AI 教学"/.test(srcBar),
   'C1a0 顶部固定三枚在场：看板 / 工作台 / AI 教学（应用级容器，不参与拖拽与显隐）')
 ok(RAIL_PINNED_IDS.join(',') === 'dashboard,aiTeaching', 'C1a1 appModules.RAIL_PINNED_IDS = 看板 + AI 教学（工作台由组件写死）', RAIL_PINNED_IDS.join(','))
@@ -162,8 +162,8 @@ ok(/railDragGuard/.test(srcBar), 'C1h3 手势结束补发 click 的 250ms 兜底
 ok(/onContextMenu=/.test(srcBar), 'C1i 右键菜单入口在场')
 ok(railOrder(undefined).join(',') === RAIL_MODULE_IDS.join(','),
   'C1j railOrder 缺省 = RAIL_MODULE_IDS 全量且同序')
-ok(railOrder('["bookMarket","plugins"]').join(',') === 'bookMarket,plugins,recycle,moments,usage',
-  'C1k railOrder 尊重存量顺序并补齐缺项', railOrder('["bookMarket","plugins"]').join(','))
+ok(railOrder('["bookMarket","plugins"]').join(',') === 'bookMarket,recycle,moments,usage',
+  'C1k railOrder 尊重存量顺序并补齐缺项、丢弃已迁走的 plugins', railOrder('["bookMarket","plugins"]').join(','))
 ok(!railOrder('["desktop","editor"]').includes('desktop'),
   'C1l railOrder 丢弃非图标条成员（desktop / editor 等陈年 id）')
 ok(railVisibleOrder(undefined, '["moments","plugins"]').join(',') === 'recycle,bookMarket,usage',
@@ -835,7 +835,9 @@ ok(/const exitTreeModeForModule = useCallback/.test(srcApp)
   && /if \(wbLayout\.leftMode !== 'tree'\) return[\s\S]{0,80}leftMode: 'overview'/.test(srcApp),
   'N11 leftMode/railModule 互斥收口：exitTreeModeForModule 把 leftMode 落回 overview')
 ok(/handleBookmarkClick[\s\S]{0,200}exitTreeModeForModule\(\)/.test(srcApp)
-  && /const handleTabChange[\s\S]{0,400}exitTreeModeForModule\(\)/.test(srcApp),
+  // 2026-12-09 v3.67.0：handleTabChange 前面新增 settings / plugins 两条早退（转独立设置窗口），
+  // 收口调用仍在函数内，只是距离变长 —— 窗口从 400 放宽到 700，断言本意不变。
+  && /const handleTabChange[\s\S]{0,700}exitTreeModeForModule\(\)/.test(srcApp),
   'N12 书签点击 + 标签/活动栏切换两条显式进模块路径都调用了收口（跟随路径刻意不调，见函数头注）')
 // 用户建议 1/2（2026-09-29 原型体验后追加）：树模式不展示软件文件区 + 顶层给聚焦按钮
 ok(/<VaultTree[\s\S]{0,400}hideSoft/.test(srcTree),

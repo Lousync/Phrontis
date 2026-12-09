@@ -112,8 +112,10 @@ ok(ctrlS.length === 2, 'B3 全仓 Ctrl+S 处理恰 2 处（笔记立即保存 / 
 ok(ctrlS.some((f) => f.includes('PageEditor')) && ctrlS.some((f) => f.includes('MarkdownEditor')),
   'B4 这 2 处分别是 PageEditor 与 MarkdownEditor', ctrlS.join(', '))
 // 没有任何地方处理「Ctrl+Shift+S」—— 双重确认死键结论（大小写两种写法都查）
+// ★ 2026-12-09 修正误报：v3.66.0 阅读器 `Ctrl+S` 处理器显式排除 Shift（`!e.shiftKey`），
+//   旧探针把「否定 Shift」也当成「Shift+S 快捷键」。先剔掉否定式再匹配。
 const shiftS = srcFiles.filter((f) => {
-  const t = stripComments(readFileSync(f, 'utf8'))
+  const t = stripComments(readFileSync(f, 'utf8')).replace(/!\s*e\.shiftKey/g, '')
   return /shiftKey[\s\S]{0,40}key\s*===\s*'S'/.test(t) && /ctrlKey/.test(t)
 })
 ok(shiftS.length === 0, 'B5 全仓无任何「Ctrl+Shift+S」处理（死键结论双重确认）',
@@ -266,6 +268,22 @@ ok(otherCtrlO.length === 0, 'I7 全仓除 App 外无第二处裸 Ctrl+O 处理�
 ok(combosIn('shortcuts.blogKeys').includes('Ctrl+Alt+O'), 'I8 设置页「博客」组已登记 Ctrl+Alt+O',
   combosIn('shortcuts.blogKeys').join(' | '))
 ok(/`Ctrl` `Alt` `O`/.test(MD), 'I9 帮助手册「博客」表也已登记该键')
+
+// ============================================================
+// J. Ctrl+, 打开设置（v3.67.0 独立设置窗口）
+//    v3.67.0 把设置从主窗整窗 Tab 改成独立窗口，必须有一个**全局**快捷键入口；
+//    真源新增 open-settings，App 与手册同步 —— 三处缺一处都会变成「用户只能点图标条」。
+// ============================================================
+const OPEN_SETTINGS = COMMANDS.find((c) => c.id === 'open-settings')
+ok(!!OPEN_SETTINGS, 'J1 真源新增 open-settings 命令（独立设置窗口的快捷键入口）')
+ok(OPEN_SETTINGS?.keys.some((k) => k.join('+') === 'Ctrl+,'),
+  'J2 open-settings 的键位是 Ctrl+,', OPEN_SETTINGS?.keys.map((k) => k.join('+')).join(' | '))
+ok(OPEN_SETTINGS?.scope === 'global', 'J3 open-settings 是 global scope（任何模块下都能按）', String(OPEN_SETTINGS?.scope))
+ok(combosIn('shortcuts.global').includes('Ctrl+,'), 'J4 设置页「全局」组已自动收录 Ctrl+,（表由真源驱动）',
+  combosIn('shortcuts.global').join(' | '))
+ok(/`Ctrl` `,`/.test(MD), 'J5 帮助手册「键盘快捷键」已生成 Ctrl+, 那一行')
+ok(/ctrlKey[\s\S]{0,140}e\.key\s*===\s*','|e\.key\s*===\s*','[\s\S]{0,140}ctrlKey/.test(APP),
+  'J6 App.tsx 全局 keydown 处理 Ctrl+, 并调 openSettings')
 
 // ============================================================
 console.log('')

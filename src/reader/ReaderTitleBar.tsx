@@ -168,7 +168,7 @@ export function ReaderTitleBar({
         </div>
 
         <div className="pointer-events-none flex min-w-0 max-w-[52vw] items-center justify-center gap-2">
-          <span className="min-w-0 truncate text-[12.5px] tracking-[0.005em] text-[var(--text-secondary)]" title={meta?.name}>
+          <span className="min-w-0 truncate text-[12.5px] tracking-[0.005em] text-[var(--text-secondary)]" data-tip={meta?.name}>
             {meta?.name ?? ''}
           </span>
           {showSaveDot && (

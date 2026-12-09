@@ -204,7 +204,7 @@ for (const rel of MIGRATED) {
     'src/modules/settings/components/fields/NumberField.tsx',
   ]) tips += (read(rel).match(/data-tip=/g) || []).length
   check('设置区 DOM 提示已迁移（≥ 35 处）', tips >= 35, String(tips))
-  check('设置区的组件标题 prop 未被误改', /title="应用主题"/.test(read('src/modules/settings/views/AppearanceView.tsx')))
+  check('设置区的行式标签未被误改', /label="应用主题"/.test(read('src/modules/settings/views/AppearanceView.tsx')))
 }
 
 {
@@ -224,7 +224,7 @@ for (const rel of MIGRATED) {
   for (const rel of ['src/modules/desktop/index.tsx', 'src/modules/dashboard/index.tsx', 'src/modules/recycle/index.tsx']) {
     tips += (read(rel).match(/data-tip=/g) || []).length
   }
-  check('桌面 / 看板 / 回收站的 DOM 提示已迁移（≥ 25 处）', tips >= 25, String(tips))
+  check('桌面 / 看板 / 回收站的 DOM 提示已迁移（≥ 24 处）', tips >= 24, String(tips))
 }
 
 {

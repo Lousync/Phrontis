@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { RefreshCw, Search, FolderOpen, Download, Loader2, X,
-  CheckCircle2, AlertTriangle, ArrowLeft, ShieldCheck, ShieldAlert, Shield, Boxes,
+  CheckCircle2, AlertTriangle, ArrowLeft, ShieldAlert, Shield,
   History, Trash2, ScrollText, Package } from 'lucide-react'
 import { PluginIcon } from '../../components/shared/ModuleIcons'
 import {
@@ -15,92 +15,18 @@ import { useSettings } from '../../lib/SettingsContext'
 import { showToast } from '../../lib/toast'
 import { startBackgroundPluginInstall } from '../../lib/pluginDownloadBus'
 import { PluginIconImg } from '../../components/shared/PluginIconImg'
+import { LevelBadge } from '../../components/shared/LevelBadge'
 import { PluginSettingsForm } from './PluginSettingsForm'
+import {
+  CONTRIBUTION_LABELS, CONTRIBUTION_HINTS, CAPABILITY_LABELS, CAPABILITY_DESCS,
+  DATA_TARGETS, LEVEL_META, AUDIT_ACTION_LABELS,
+} from './pluginMeta'
 import type { PluginSummary, PluginRegistryEntry, PluginAuditEntry, PluginRiskLevel } from '../../types'
 
 /**
- * 插件管理模块 —— 对标 VS Code 扩展市场布局 + S/A/B 安全分级:
+ * 插件管理模块 —— 对标 VS Code 扩展市场布局 + S/A/B/C 安全分级:
  * 左侧面板(已安装 / 市场 + 搜索 + 等级筛选),右侧详情页(等级徽章 / 能力与授权 / 最近活动)。
  */
-
-const CONTRIBUTION_LABELS: Record<string, string> = {
-  blogTemplates: '博客模板',
-  theme: '主题',
-  habitPresets: '习惯预设',
-  bookmarkPresets: '网址包',
-  pomodoroPresets: '番茄钟预设',
-  helpDocs: '帮助文档',
-  tools: '工具卡片',
-  automationRule: '自动化规则',
-  knowledgePages: '知识内容',
-  skills: 'Skill',
-}
-
-const CONTRIBUTION_HINTS: Record<string, string> = {
-  blogTemplates: '写博工具栏「模板」弹层中可见',
-  theme: '设置 → 外观 的主题列表中可选',
-  habitPresets: '点击导入后进入「习惯打卡」',
-  bookmarkPresets: '点击导入后进入「网址导航」,自动去重',
-  pomodoroPresets: '番茄钟面板的预设按钮组中可见',
-  helpDocs: '帮助模块侧栏「插件」分类中可见',
-  tools: '工具箱「插件工具」区可见',
-  automationRule: '自动化规则(Tier1 预留)',
-  knowledgePages: '导入到知识库(创建空间/笔记本/章节/页面)',
-  skills: '提示词技能,设置 → AI → 工具 中查看、停用与独立安装',
-}
-const CAPABILITY_LABELS: Record<string, string> = {
-  clipboard: '剪贴板写入',
-  theme: '主题变量注入',
-  data: '自有数据表读写',
-  knowledge: '知识库访问与重刷',
-  navigation: '导航跳转',
-  files: '本地文件读取',
-  'vault:read': '知识库检索(只读)',
-  'vault:write': '仓库文件写入',
-}
-
-const CAPABILITY_DESCS: Record<string, string> = {
-  clipboard: '允许插件将内容(如生成的密码)复制到系统剪贴板',
-  theme: '允许插件临时调整应用配色变量(关闭即恢复)',
-  data: '允许插件读写它自己的数据表(plugin_<id>_*，无法访问其他插件或宿主库表)',
-  knowledge: '允许插件打开宿主刷题器等知识功能(判题写入插件自己的数据表)',
-  navigation: '允许插件请求跳转到指定页面',
-  files: '允许插件弹系统对话框挑文件并读取其内容(每次经你手动确认,不会静默访问磁盘)',
-  'vault:read': '允许插件检索与读取知识库笔记的元数据(标题/标签/属性/链接/搜索,只读,不能修改任何内容)',
-  'vault:write': '允许插件写入或删除仓库内的普通 .md/.txt 文件(受插件声明目录范围与保护区规则约束,不涉及 .knowbase 内部数据)',
-}
-
-const DATA_TARGETS: Record<string, string> = {
-  habitPresets: '习惯打卡(写入习惯与预设)',
-  bookmarkPresets: '网址导航(写入分类与书签)',
-  automationRule: '自动化(写入规则配置)',
-  knowledgePages: '知识库(创建空间与页面,可随更新维护)',
-}
-
-const LEVEL_META: Record<PluginRiskLevel, { label: string; color: string; bg: string; icon: React.ReactNode }> = {
-  S: { label: '内容', color: 'var(--success)', bg: 'var(--success)', icon: <ShieldCheck size={11} /> },
-  A: { label: '数据写入', color: 'var(--warning)', bg: 'var(--warning)', icon: <ShieldAlert size={11} /> },
-  B: { label: '增强能力', color: 'var(--danger)', bg: 'var(--danger)', icon: <Shield size={11} /> },
-  C: { label: '模块', color: '#7f77dd', bg: '#7f77dd', icon: <Boxes size={11} /> },
-}
-
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  install: '安装', update: '更新', grant: '授权变更', deny: '已拒绝可疑调用',
-  import: '数据导入', run: '执行', uninstall: '卸载',
-}
-
-function LevelBadge({ level, size = 'sm' }: { level: PluginRiskLevel; size?: 'sm' | 'lg' }) {
-  const meta = LEVEL_META[level]
-  return (
-    <span
-      className={`inline-flex items-center gap-1 rounded font-medium shrink-0 ${size === 'lg' ? 'px-2 py-0.5 text-[11px]' : 'px-1.5 py-px text-[10px]'}`}
-      style={{ color: meta.color, border: `1px solid ${meta.color}55`, background: `${meta.color}14` }}
-      data-tip={`安全等级 ${level} · ${meta.label}`} aria-label={`安全等级 ${level} · ${meta.label}`}
-    >
-      {meta.icon}{meta.label}
-    </span>
-  )
-}
 
 type MarketSelection = { kind: 'installed'; plugin: PluginSummary } | { kind: 'market'; plugin: PluginRegistryEntry & { iconUrl?: string; riskLevel?: PluginRiskLevel; contributions?: string[]; capabilities?: string[] } }
 

@@ -587,7 +587,7 @@ function EntryRow({ entry, entries, providerNameOf, isDefault, onSetDefault, onC
           <span className="text-[var(--text-secondary)]">{providerNameOf(entry.providerId)}</span>
           <span className="text-[var(--text-disabled)]" aria-hidden="true">·</span>
           <code
-            title={entry.modelId}
+            data-tip={entry.modelId}
             className="min-w-0 font-mono text-[11px] text-[var(--text-secondary)] [overflow-wrap:anywhere] break-words"
           >
             {entry.modelId}
@@ -630,7 +630,7 @@ function EntryRow({ entry, entries, providerNameOf, isDefault, onSetDefault, onC
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <div
               className="kb-field kb-field-strong kb-field-sm flex items-center w-[78px] min-[420px]:w-[86px] shrink-0"
-              title={contextWindowTitle(entry.contextWindow)}
+              data-tip={contextWindowTitle(entry.contextWindow)}
             >
               <input
                 value={win}

@@ -193,7 +193,7 @@ export function TopicWall({
                   className={`group/m flex cursor-pointer touch-none select-none items-center gap-[7px] overflow-hidden whitespace-nowrap rounded px-1.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
                     dragPageId === p.id ? 'opacity-40' : ''
                   }`}
-                  title={p.title}
+                  data-tip={p.title}
                 >
                   <span className="h-[3px] w-[3px] shrink-0 rounded-full bg-[var(--text-disabled)]" />
                   <span className="min-w-0 flex-1 overflow-hidden text-ellipsis">{p.title || '无标题'}</span>
