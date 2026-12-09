@@ -6,6 +6,7 @@ import type { VocabDayRecord, VocabReviewOptions, VocabReviewResult, VocabSessio
 import type { ProviderQuotaView } from '../types'
 import type { UsageWindow, UsageDashboardView } from '../types'
 import type { CreateScheduleWorkflowDTO, ScheduleWorkflowCheckpointInput, ScheduleWorkflowStageInput, UpdateScheduleWorkflowDTO } from '../types'
+import type { ReaderFileMeta, ReaderReadResult, ReaderWriteResult, ReaderRangeResult, ReaderRangeBytesResult, ReaderSibling, ReaderExternalState, ReaderExternalChangePayload } from '../types'
 const a = () => { if (!window.api) throw new Error('Electron API not available.'); return window.api }
 
 export const getPathForFile = (file: File): string => a().getPathForFile(file)
@@ -53,6 +54,30 @@ export const onMaximizeChange = (cb: (v: boolean) => void) => a().onMaximizeChan
 export const edgeResizeStart = (edge: string) => a().edgeResizeStart(edge)
 export const edgeResizeEnd = () => a().edgeResizeEnd()
 export const openDirDialog = () => a().openDirDialog()
+
+// ===== 单文件阅读器（v3.66.0）=====
+// 只做转发；sessionId 由 preload 闭包注入，渲染层不传，也拿不到绝对路径。
+export const getReaderSessionId = (): string => window.api?.readerSessionId ?? ''
+export const readerGetMeta = (): Promise<ReaderFileMeta | null> => a().readerGetMeta()
+export const readerRead = (): Promise<ReaderReadResult> => a().readerRead()
+export const readerWrite = (content: string, expectedMtimeMs?: number): Promise<ReaderWriteResult> => a().readerWrite(content, expectedMtimeMs)
+export const readerReadRange = (offset: number, length: number): Promise<ReaderRangeResult> => a().readerReadRange(offset, length)
+export const readerReadRangeBytes = (offset: number, length: number): Promise<ReaderRangeBytesResult> => a().readerReadRangeBytes(offset, length)
+export const readerListSiblings = (): Promise<ReaderSibling[]> => a().readerListSiblings()
+export const readerSwitchTo = (siblingId: string): Promise<ReaderFileMeta | null> => a().readerSwitchTo(siblingId)
+// ★ 命名说明：本文件已有同名的 vault 进度包装 `readerStateGet/Patch(rootId, relPath)`
+//   （书架 / AI 教学 / 知识库在用）。外部阅读会话的进度包装与 preload 方法统一加 `External`
+//   前缀；底层 IPC 通道仍是方案约定的 reader:stateGet / reader:statePatch。
+export const readerExternalStateGet = (): Promise<ReaderExternalState | null> => a().readerExternalStateGet()
+export const readerExternalStatePatch = (
+  patch: Partial<Omit<ReaderExternalState, 'updatedAt'>>,
+  expectedUpdatedAt?: string,
+): Promise<{ ok: boolean; state?: ReaderExternalState | null; conflict?: boolean; error?: string }> =>
+  a().readerExternalStatePatch(patch, expectedUpdatedAt)
+export const readerShowInFolder = (): Promise<void> => a().readerShowInFolder()
+export const readerCloseNow = (): Promise<void> => a().readerCloseNow()
+export const onReaderCloseRequested = (cb: () => void): (() => void) => a().onReaderCloseRequested(cb)
+export const onReaderExternalChange = (cb: (p: ReaderExternalChangePayload) => void): (() => void) => a().onReaderExternalChange(cb)
 
 // ===== Data =====
 export const clearAllData = (): Promise<{ success: boolean; error?: string }> => a().clearAllData()

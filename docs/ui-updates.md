@@ -3384,3 +3384,32 @@ C5 原样成立，本仓两条页签条同向而非两套规则（台账里记�
 - 非 md 目标（图片 / PDF / 导图）改名后仍会断链（id 含旧路径），帮助文档已写明。
 - 在编辑器里手改 html 后，AI 教学文件页签不再自动刷新（自保存不 reload 的代价），可点「重读」；图片 / 导图的外部改写仍走 `ws:external-change`。
 - Windows 真机探针（拖拽 / 右键 / 相机）由 `probe-mindmap-ui.mjs` 覆盖。
+
+## 2026-12-09 · 单文件阅读器窗口（v3.66.0）
+
+**用户反馈**：仓库外的 md / txt / pdf / epub 需要独立阅读窗口；真机验收又补了四条 —— Hyprland 下 MD 侧栏关闭时正文两侧透明、PDF 滚动卡顿、侧栏收放仍不够顺、MD 滚动条停在内容列右缘；EPUB 翻页判定区只在正文边缘、正文没有在窗口里视觉居中。
+
+**根因**
+- 阅读器窗口沿用主窗的 `transparent: true` + 根节点透明圆角，侧栏收起后 gutter 直接透出桌面。
+- PDF `updateviewarea` 每帧 `setScrollRatio` 触发整棵 `PdfReaderView` 重渲染（含 120 行缩略图），滚动期间缩略图 canvas 仍在绘制。
+- 侧栏虽只动 transform，但窗口透明合成、大图层未提升合成、滚动期间 React 重渲染叠加。
+- MD 正文列宽度为 `calc(100% - sidebarWidth)` 居中，滚动条属于内容区而非窗口。
+- EPUB 翻页判定用 `epubHost`（正文内容区）边缘；大纲展开时 `epubContent` 被推到剩余区，书列中心偏离窗口中心。
+
+**改动**
+- 主进程 `readerWindow`：`transparent: false` + 主题底色，窗口直角；`ReaderWindowApp` 去掉主窗 `kb-app-root`，根节点不透明。
+- `ReaderShell`：MD 即时渲染档 `readerMain` 常驻整窗宽，正文列用 `.cm-content` 的 padding + translate 维持几何，滚动条贴窗口右缘；侧栏/正文层 `translateZ(0)` + backface + `contain`。
+- `PdfReaderView`：滚动进度改 ref + 直接写 DOM，rAF 合并 + 同值短路；页码只在变化时 setState；缩略图滚动/收放暂停绘制、停滚补绘；去掉逐行 ref，行 memo；文本层命中盒停滚后补做；侧栏只动 transform。
+- `EpubReaderView`：文字书宿主宽度封顶 720 并居中，大纲展开时最小位移避让；翻页判定改窗口三分（仅 reader-window），gutter 点击也翻页；排除大纲/顶栏/进度/按钮/已选文字。
+- 文件关联、帮助手册、CHANGELOG 同步。
+
+**契约**
+- `verify-reader-sidebar.mjs` 70/70（已同步 §14.3–§14.5 新几何）；`verify-reader-args` 27/27；`verify-pdf-modes` / `verify-pdf-reader` / `verify-pdf-scroll-perf` / `verify-reader-formats` / `verify-epub-formats` / `verify-reading-context` 55/55 / `verify-bookmark-ux` 全 PASS。
+- `tsc` web/node 0 错；`npm run build` 通过；`verify-all-p0` 44/44。
+- 真机 Hyprland / XWayland：MD 1180 侧栏收起 gutter 全为主题底色；MD/EPUB 收放最大帧间隔 ≤9ms；PDF 1× CPU 0 长任务 / 0 丢帧。
+
+**未覆盖 / 风险**
+- MD 源码档 Monaco 滚动条仍在内容列右缘；即时渲染档隐藏 CM6 折叠 chevron 槽。
+- 文字 EPUB 改单栏 720（正文约 620），宽窗不再双栏铺满；CBZ 固定版式保留原 fill。
+- 4× CPU 限速 + 软件光栅化下 pdf.js 主页面绘制仍可能有长任务；1× 正常。
+- 阅读器窗口底色只在开窗时读一次 settings，开窗期间切主题由渲染层覆盖，底色不跟着变。

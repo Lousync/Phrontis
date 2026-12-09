@@ -152,6 +152,10 @@ import { registerWorkspaceHandlers, trashAllRegisteredVaults, clearVaultRegistry
 import { closeVaultWatcher } from '../lib/fsWatcher'
 import { pushAppNotice, registerAppNoticeHandlers } from '../lib/appNotice'
 import { registerNoteLoadDiagHandlers } from '../lib/noteLoadDiag'
+import { parseReaderFileArgs } from '../lib/readerArgs'
+import { flushReaderExternalStateNow } from '../lib/readerExternalState'
+import { flushAllReaders, hasOpenReaderWindows, openReaderWindow, registerReaderHandlers } from './readerWindow'
+import { disposeAllReaderSessions } from '../lib/readerSession'
 import { checkXdgTrash, detectStatusNotifierHost, statusNotifierHostCached } from '../lib/linuxDesktop'
 import { readClipboardFilePaths } from '../lib/clipboardFiles'
 import { registerVaultArchiveHandlers } from '../lib/vaultArchive'
@@ -203,6 +207,10 @@ if (!app.isPackaged && process.env.KNOWBASE_SHARED_DATA !== '1') {
 // （settings.json 的 currentVaultId / recentVaults 与 globalJsonStore 全局域都从这走）。
 // ★ 必须在隔离 setPath 之后注入 —— 理由见文件顶部注释（2026-11-07 探针实测踩坑）。
 configureCore({ userDataDir: app.getPath('userData'), appVersion: app.getVersion() })
+
+// 阅读器 IPC 尽早注册（v3.66.0）：second-instance 可能在 whenReady 异步体跑完前就带着文件参数
+// 创建阅读器窗口；如果等到 whenReady 末尾才注册，窗口一加载就会撞上「No handler registered」。
+registerReaderHandlers()
 
 // ===== 崩溃/异常留痕（黑匣子）：写入 userData/crash-log.txt，供事后定位 =====
 // 轮转：超过 2MB 就把旧文件改名为 crash-log.txt.1（只留一代）。此前无轮转，
@@ -326,6 +334,12 @@ if (!gotLock) {
 }
 
 let mainWindow: BrowserWindow | null = null
+/** 主窗口是否曾经创建过（readerOnlyMode 判定：冷启动只开阅读器 = 从未建过主窗） */
+let mainWindowEverCreated = false
+/** 冷启动带文件参数：只开阅读器，不建主窗 / 托盘；最后一个阅读器销毁后退出 */
+let readerOnlyMode = false
+/** 主窗口事件挂接器：registerWindowHandlers 注册后可由后续 createWindow 复用（阅读器先启动的场景） */
+let mainWindowEventBinder: (() => void) | null = null
 /** 渲染进程原生内存采样（v3.16.1 F-1）：窗口级生命周期，见 lib/rendererMemoryProbe.ts */
 let rendererMemProbe: RendererMemoryProbe | null = null
 
@@ -430,6 +444,8 @@ async function createTray(): Promise<void> {
 }
 
 function createWindow(): void {
+  mainWindowEverCreated = true
+  readerOnlyMode = false
   console.log('[Window] ELECTRON_RENDERER_URL =', process.env.ELECTRON_RENDERER_URL || '(empty)')
   // 透明窗口 + 渲染层自绘大圆角（用户决策 2026-09-05）：系统 DWM 圆角半径固定 ~8px 不可调，
   // 且与 acrylic 材质互斥；改为透明窗口后磨砂感由应用内分层半透明模拟，旧系统无兼容性差异
@@ -569,6 +585,10 @@ function createWindow(): void {
     e.preventDefault()
     mainWindow?.hide()
   })
+
+  // 阅读器先启动（readerOnlyMode）后用户再从托盘/二次启动打开主窗口时，
+  // registerWindowHandlers 已经注册完毕；这里补挂窗口事件，避免「后建主窗收不到最大化/全屏态」。
+  mainWindowEventBinder?.()
 }
 
 // ===== 窗口控制 + 缩放 + 设置 IPC =====
@@ -590,6 +610,18 @@ function isWinMaximized(win?: BrowserWindow | null): boolean {
   // 误判成最大化 —— 点最大化按钮变成还原、侧栏开合被跳过、边缘热区挂到普通窗口上。
   if (process.platform === 'linux') return win.isMaximized()
   return win.isMaximized() || coversWorkArea(win)
+}
+
+/** 阅读器窗口最大化前的 bounds（透明无边框窗口的 isMaximized 可能失真，用几何兜底 + 记录恢复位置） */
+const readerPreMaxBounds = new WeakMap<BrowserWindow, Electron.Rectangle>()
+
+/**
+ * 窗口控制 IPC 的目标窗口：一律按发送方取（v3.66.0 阅读器窗口接入）。
+ * fallback mainWindow：极早期/异常情况下拿不到 sender 窗口时保持旧行为（主窗口控制不回归）。
+ */
+function winForEvent(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): BrowserWindow | null {
+  const win = BrowserWindow.fromWebContents(e.sender)
+  return win && !win.isDestroyed() ? win : mainWindow
 }
 function registerWindowHandlers(): void {
   let lastMaxSent: boolean | null = null
@@ -714,16 +746,34 @@ function registerWindowHandlers(): void {
     }, 50)
   }
 
-  ipcMain.handle('window:minimize', () => {
-    mainWindow?.minimize()
+  ipcMain.handle('window:minimize', (e) => {
+    winForEvent(e)?.minimize()
     // WeChat 模式下小窗要么内嵌在主窗口、要么是独立顶层窗口；最小化主窗口时：
     //   - 内嵌态：随主窗口最小化（同一 BrowserWindow）
     //   - 独立态：保持可见（用户可能想让小窗单独常驻），不联动
   })
-  ipcMain.handle('window:maximize', () => {
-    const win = mainWindow
+  ipcMain.handle('window:maximize', (e) => {
+    const win = winForEvent(e)
     if (!win || win.isDestroyed()) return
     bumpEdgeFinalize()
+    // 阅读器窗口：简单 toggle（无侧栏/边缘拖拽/缩放联动）；乐观发一次目标态，
+    // Windows 透明无边框窗口的 'maximize' 事件可能不触发（与主窗口同因）。
+    if (win !== mainWindow) {
+      const nextMax = !isWinMaximized(win)
+      if (nextMax) {
+        readerPreMaxBounds.set(win, win.getBounds())
+        win.maximize()
+      } else {
+        if (win.isMaximized()) win.unmaximize()
+        else {
+          const prev = readerPreMaxBounds.get(win)
+          if (prev) win.setBounds(prev)
+        }
+        readerPreMaxBounds.delete(win)
+      }
+      if (!win.isDestroyed()) win.webContents.send('window:maximizeChange', nextMax)
+      return
+    }
     // 防御：若边缘跟随循环仍在跑（mouseup 丢失、窗口外松手等），强停后再切最大化，
     // 否则 maximize() 与循环每帧互写 → 恶性闪烁
     stopEdgeDrag()
@@ -744,17 +794,21 @@ function registerWindowHandlers(): void {
     // 缩放等几何落定后再算（乐观 sendMaxState 此刻读到的 bounds / isMaximized 还是旧值）
     scheduleZoomSync()
   })
-  ipcMain.handle('window:close', () => mainWindow?.close())
-  ipcMain.handle('window:isMaximized', () => isWinMaximized(mainWindow))
+  ipcMain.handle('window:close', (e) => winForEvent(e)?.close())
+  ipcMain.handle('window:isMaximized', (e) => isWinMaximized(winForEvent(e)))
 
   // OS 级全屏（禅模式 Z2+）：覆盖系统任务栏，比最大化更彻底的沉浸。
   // 进入前记录窗口状态，退出时还原（最大化态 → 重新最大化，普通态 → 还原 bounds）
   let preFsMaximized = false
   let preFsBounds: Electron.Rectangle | null = null
-  ipcMain.handle('window:set-fullscreen', (_e, flag: boolean) => {
-    const win = mainWindow
+  ipcMain.handle('window:set-fullscreen', (e, flag: boolean) => {
+    const win = winForEvent(e)
     if (!win || win.isDestroyed()) return
     bumpEdgeFinalize()
+    if (win !== mainWindow) {
+      win.setFullScreen(!!flag)
+      return
+    }
     stopEdgeDrag()
     if (flag && !win.isFullScreen()) {
       // 用 isWinMaximized 而不是裸 isMaximized：透明无边框窗口的贴满态可能不进 OS 最大化
@@ -773,15 +827,6 @@ function registerWindowHandlers(): void {
       sendMaxState(preFsMaximized)
       scheduleMaxSync(preFsMaximized)
     }
-  })
-  // 全屏同样算「最大化档」：进入/退出时重算一次有效缩放（不是最大化时 sendMaxState 不会变）
-  mainWindow?.on('enter-full-screen', () => {
-    mainWindow?.webContents.send('window:fullscreenChange', true)
-    scheduleZoomSync()
-  })
-  mainWindow?.on('leave-full-screen', () => {
-    mainWindow?.webContents.send('window:fullscreenChange', false)
-    scheduleZoomSync()
   })
 
   // 抽屉式日程面板：renderer 发送「面板期望宽度」（0 = 收回）。增量协议（2026-09-08 重写）——
@@ -818,9 +863,10 @@ function registerWindowHandlers(): void {
       win.setBounds({ x, y: start.y, width: w, height: start.height })
     }, 16)
   }
-  ipcMain.handle('window:resizeForSidebar', (_e, width: number, animate = false) => {
-    const win = mainWindow
-    if (!win || win.isDestroyed() || typeof width !== 'number' || !Number.isFinite(width)) {
+  ipcMain.handle('window:resizeForSidebar', (e, width: number, animate = false) => {
+    const win = winForEvent(e)
+    // 抽屉式日程面板只在主窗口存在；阅读器窗口调用 = no-op
+    if (!win || win !== mainWindow || win.isDestroyed() || typeof width !== 'number' || !Number.isFinite(width)) {
       return { applied: false }
     }
     bumpEdgeFinalize()
@@ -910,9 +956,10 @@ function registerWindowHandlers(): void {
     if (bottom - y < minH) { if (dragTop) y = bottom - minH; else bottom = y + minH }
     return { x, y, width: right - x, height: bottom - y }
   }
-  ipcMain.handle('window:edgeResizeStart', (_e, edge: string) => {
-    const win = mainWindow
-    if (!win || win.isDestroyed() || typeof edge !== 'string' || !/^(top|bottom|left|right|top-left|top-right|bottom-left|bottom-right|move)$/.test(edge)) {
+  ipcMain.handle('window:edgeResizeStart', (e, edge: string) => {
+    const win = winForEvent(e)
+    // 边缘拖拽恢复仅主窗口使用；阅读器窗口无自绘边缘热区
+    if (!win || win !== mainWindow || win.isDestroyed() || typeof edge !== 'string' || !/^(top|bottom|left|right|top-left|top-right|bottom-left|bottom-right|move)$/.test(edge)) {
       return { ok: false }
     }
     bumpEdgeFinalize()
@@ -965,7 +1012,9 @@ function registerWindowHandlers(): void {
     }, 16)
     return { ok: true }
   })
-  ipcMain.handle('window:edgeResizeEnd', () => {
+  ipcMain.handle('window:edgeResizeEnd', (e) => {
+    const win = winForEvent(e)
+    if (!win || win !== mainWindow) return { ok: false }
     const rect = edgeDrag?.lastRect ?? null
     console.log(`[Window] edgeEnd target=${JSON.stringify(rect)} bounds=${JSON.stringify(mainWindow?.getBounds() ?? null)}`)
     stopEdgeDrag()
@@ -985,27 +1034,47 @@ function registerWindowHandlers(): void {
   })
 
   // 窗口置顶（锁定）
-  ipcMain.handle('window:setAlwaysOnTop', (_e, onTop: boolean) => {
-    mainWindow?.setAlwaysOnTop(onTop)
-    return mainWindow?.isAlwaysOnTop() ?? false
+  ipcMain.handle('window:setAlwaysOnTop', (e, onTop: boolean) => {
+    const win = winForEvent(e)
+    if (!win) return false
+    win.setAlwaysOnTop(!!onTop)
+    return win.isAlwaysOnTop()
   })
-  ipcMain.handle('window:isAlwaysOnTop', () => mainWindow?.isAlwaysOnTop() ?? false)
-  ipcMain.handle('window:reload', () => { mainWindow?.webContents.reload() })
+  ipcMain.handle('window:isAlwaysOnTop', (e) => winForEvent(e)?.isAlwaysOnTop() ?? false)
+  ipcMain.handle('window:reload', (e) => { winForEvent(e)?.webContents.reload() })
 
-  // 事件只登记轮询：事件触发时窗口态往往还没落定，同步读会读到旧值（旧实现就是这么反的）
-  const diagWinEvt = (name: string): void => {
-    const w = mainWindow
-    if (!w || w.isDestroyed()) return
-    // 只记低频事件；resize/move 拖拽期间每 16ms 一条会刷屏，不入日志
-    console.log(`[Window] evt ${name} bounds=${JSON.stringify(w.getBounds())} isMax=${w.isMaximized()}`)
+  // 主窗口事件挂接（独立成函数：阅读器先启动时主窗尚未创建，后续 createWindow 可复用同一套）
+  const attachMainWindowEvents = (): void => {
+    const win = mainWindow
+    if (!win || win.isDestroyed()) return
+    // 事件只登记轮询：事件触发时窗口态往往还没落定，同步读会读到旧值（旧实现就是这么反的）
+    const diagWinEvt = (name: string): void => {
+      if (win.isDestroyed()) return
+      // 只记低频事件；resize/move 拖拽期间每 16ms 一条会刷屏，不入日志
+      console.log(`[Window] evt ${name} bounds=${JSON.stringify(win.getBounds())} isMax=${win.isMaximized()}`)
+    }
+    win.on('maximize', () => { diagWinEvt('maximize'); scheduleMaxSync(); scheduleZoomSync() })
+    win.on('unmaximize', () => { diagWinEvt('unmaximize'); scheduleMaxSync(); scheduleZoomSync() })
+    // 全屏同样算「最大化档」：进入/退出时重算一次有效缩放（不是最大化时 sendMaxState 不会变）
+    win.on('enter-full-screen', () => {
+      if (!win.isDestroyed()) win.webContents.send('window:fullscreenChange', true)
+      scheduleZoomSync()
+    })
+    win.on('leave-full-screen', () => {
+      if (!win.isDestroyed()) win.webContents.send('window:fullscreenChange', false)
+      scheduleZoomSync()
+    })
+    win.on('closed', () => { stopEdgeDrag(); stopMaxSync() })
+    win.on('blur', () => { console.log('[Window] evt blur'); stopEdgeDrag() }) // 拖拽中失焦（Alt-Tab 等）兜底收尾，防跟随循环悬挂
+    // 几何兜底路径（透明无边框窗口不进最大化态）依赖 bounds 变化后重估，故 resize/move 也登记
+    win.on('resize', () => { scheduleMaxSync(); scheduleZoomSync() })
+    win.on('move', () => { scheduleMaxSync(); scheduleZoomSync() })
+    // 后建主窗（阅读器专用冷启动 → 用户再开主窗）也要拿到初始最大化态
+    syncMaxState()
+    scheduleMaxSync()
   }
-  mainWindow?.on('maximize', () => { diagWinEvt('maximize'); scheduleMaxSync(); scheduleZoomSync() })
-  mainWindow?.on('unmaximize', () => { diagWinEvt('unmaximize'); scheduleMaxSync(); scheduleZoomSync() })
-  mainWindow?.on('closed', () => { stopEdgeDrag(); stopMaxSync() })
-  mainWindow?.on('blur', () => { console.log('[Window] evt blur'); stopEdgeDrag() }) // 拖拽中失焦（Alt-Tab 等）兜底收尾，防跟随循环悬挂
-  // 几何兜底路径（透明无边框窗口不进最大化态）依赖 bounds 变化后重估，故 resize/move 也登记
-  mainWindow?.on('resize', () => { scheduleMaxSync(); scheduleZoomSync() })
-  mainWindow?.on('move', () => { scheduleMaxSync(); scheduleZoomSync() })
+  mainWindowEventBinder = attachMainWindowEvents
+  attachMainWindowEvents()
   syncMaxState()
   scheduleMaxSync()
 
@@ -1624,10 +1693,31 @@ app.whenReady().then(async () => {
     } catch (e) { pluginDebugLog(`self-test init error: ${e}`) }
   }
 
-  createWindow()
-
-  // 窗口 IPC + 窗口事件挂接（必须晚于 createWindow，见上方注释）
+  // ===== 单文件阅读器（v3.66.0）=====
+  // reader:* 已在文件顶部注册（second-instance 竞态）。
+  // 窗口 IPC 先注册再建窗：阅读器冷启动时 window:isMaximized / settings:* 必须在首帧前就绪；
+  // 主窗口事件由 mainWindowEventBinder 在 createWindow 末尾挂接。
   registerWindowHandlers()
+  const startupReaderFiles = parseReaderFileArgs(process.argv, {
+    isPackaged: app.isPackaged,
+    cwd: process.cwd(),
+  })
+  if (startupReaderFiles.length > 0 && !mainWindowEverCreated) {
+    // 冷启动只开阅读器：不建主窗口、不建托盘；最后一个阅读器销毁后进程退出
+    readerOnlyMode = true
+    for (const file of startupReaderFiles) openReaderWindow(file)
+    if (!hasOpenReaderWindows()) {
+      // 全部打开失败（文件刚被删 / 权限）→ 回落到主窗口，避免留下一个看不见的进程
+      readerOnlyMode = false
+      createWindow()
+    }
+  } else {
+    if (startupReaderFiles.length > 0) {
+      // 已有主窗口的 second-instance 场景（理论由 second-instance 处理，这里兜启动期竞态）
+      for (const file of startupReaderFiles) openReaderWindow(file)
+    }
+    createWindow()
+  }
 
   // 远程监督：每日汇总定时器 + 免打扰补发
   startSuperviseScheduler()
@@ -1692,7 +1782,8 @@ app.whenReady().then(async () => {
     }
   }
 
-  void createTray()
+  // 阅读器专用冷启动不建托盘（关掉最后一个阅读器即退出；托盘会把它变成后台常驻）
+  if (!readerOnlyMode) void createTray()
 
   // 桌面集成（阶段 1）：D-Bus 服务 + 数据变更 → Changed。
   // 放在托盘之后 —— 名字注册得越晚，D-Bus 激活的调用方拿到窗口时窗口越「熟」。
@@ -1716,24 +1807,70 @@ app.whenReady().then(async () => {
   })
 })
 
-// 用户尝试打开第二个实例 → 激活已有窗口
-app.on('second-instance', () => {
-  // 与托盘 / 任务栏唤起共用同一入口：崩溃态要先恢复，不能直接 show() 死窗口（F-1）
-  showMainWindow()
+// 用户尝试打开第二个实例：带文件参数 → 开阅读器（不强行唤起主窗）；否则激活已有主窗口
+app.on('second-instance', (_event, argv, workingDirectory) => {
+  const handle = (): void => {
+    const files = parseReaderFileArgs(argv, {
+      isPackaged: app.isPackaged,
+      cwd: workingDirectory || process.cwd(),
+    })
+    if (files.length > 0) {
+      for (const file of files) openReaderWindow(file)
+      return
+    }
+    // 阅读器专用冷启动后，用户又从开始菜单/快捷方式启动 → 进入正常模式（补主窗 + 托盘）
+    if (readerOnlyMode) {
+      readerOnlyMode = false
+      if (!tray) void createTray()
+    }
+    // 与托盘 / 任务栏唤起共用同一入口：崩溃态要先恢复，不能直接 show() 死窗口（F-1）
+    showMainWindow()
+  }
+  if (app.isReady()) handle()
+  else void app.whenReady().then(handle)
 })
 
 app.on('window-all-closed', () => {
   // 托盘常驻：主窗口隐藏（未销毁）时不会走到这里；真到全窗口关闭时，
-  // 若还在托盘常驻期（未触发退出）则保持后台（任务栏 popout 可能存活），否则退出
+  // 若还在托盘常驻期（未触发退出）则保持后台（任务栏 popout 可能存活），否则退出。
   if (isQuitting) {
     if (process.platform !== 'darwin') app.quit()
-  } else if (!tray && !isPopoutOpen()) {
-    app.quit()
+    return
   }
+  // 阅读器专用冷启动：没有托盘/主窗，最后一个阅读器销毁即退出（必须彻底释放，不挂后台）
+  if (readerOnlyMode) {
+    app.quit()
+    return
+  }
+  if (!tray && !isPopoutOpen()) app.quit()
 })
 
-app.on('before-quit', () => {
+// 退出前先让阅读器 flush（渲染层 1s 防抖的最后一拍），再执行既有清理。
+// 两段式：第一次 before-quit 只 preventDefault 去 flush；flush 完成后再 app.quit() 走第二遍清理。
+let readerQuitFlushed = false
+let readerQuitFlushInFlight = false
+app.on('before-quit', (e) => {
+  if (!readerQuitFlushed) {
+    if (readerQuitFlushInFlight) {
+      e.preventDefault()
+      return
+    }
+    if (hasOpenReaderWindows()) {
+      e.preventDefault()
+      readerQuitFlushInFlight = true
+      void flushAllReaders(2000).finally(() => {
+        readerQuitFlushInFlight = false
+        readerQuitFlushed = true
+        app.quit()
+      })
+      return
+    }
+    readerQuitFlushed = true
+  }
+
   isQuitting = true
+  // 外部文件阅读进度：防抖队列里的最后一拍必须落盘（放在清理最前面，后续任一清理抛错也不丢进度）
+  flushReaderExternalStateNow()
   tray?.destroy()
   tray = null
   destroyPasswordFiller()
@@ -1741,6 +1878,8 @@ app.on('before-quit', () => {
   stopIntelScheduler()
   disposeDayPanel()
   stopClipperServer()
+  // 阅读器会话：watcher/timer 一并释放（窗口已由 flushAllReaders 销毁）
+  disposeAllReaderSessions()
   // 右侧查看器原生视图：随主进程一起收，别留无主的 webContents
   disposeAllWebPanes()
   // P1-3：后台 AI 命令不能活过主进程（Windows 子进程默认会继续跑）
@@ -1752,6 +1891,9 @@ app.on('before-quit', () => {
   // 应用使用时长：把最后一段结算进日桶并落盘（不能靠 debounce，进程马上就没了）
   flushAppUsageNow()
 })
+
+// 兜底：before-quit 之外再挂一次同步 flush（幂等；进程退出前不丢外部阅读进度）
+app.on('will-quit', () => { flushReaderExternalStateNow() })
 
 // 安全：禁止 webview
 app.on('web-contents-created', (_e, contents) => {

@@ -273,12 +273,12 @@ console.log('\n--- ⑨ ★ fb2/fbz 接入：阅读器零格式字面量 + 主进
     reader.includes('bookMimeOf') && reader.includes('bookExtOf') && reader.includes('bookKindOf'))
   check('★ EpubReaderView 不含 MIME 字面量（自拼 = foliate 按错 type 选解码器）',
     !/application\/(epub\+zip|x-fictionbook|zip-compressed)/.test(reader))
-  check("★ EpubReaderView 不再写死 `kind: 'epub'`（fb2/fbz 摘录会被记成 epub）",
-    !/kind:\s*'epub'/.test(reader))
+  check("★ EpubReaderView 阅读上下文使用派生 kind（fb2/fbz 不记成 epub）",
+    /publishReadingContext\(\{[^)]*kind,/.test(reader) && !/publishReadingContext\([^)]*kind:\s*'epub'/.test(reader))
   check("★ EpubReaderView 不再把摘录按 `=== 'epub'` 过滤（fb2/fbz 高亮会整体不画）",
     !/===\s*'epub'/.test(reader))
   check('File 名由 bookExtOf 拼（`.epub` 后缀不再硬编码在 File 名里）',
-    /\$\{name \|\| 'book'\}\$\{bookExt/.test(reader))
+    /\$\{(?:name|displayName) \|\| 'book'\}\$\{bookExt/.test(reader))
 
   // (2) 跳回原文：两个派发点都按**引擎**判定，而非 kind === 'epub'
   const app = stripComments(read('src/App.tsx'))

@@ -1,18 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronLeft, ChevronRight, ArrowLeft, ZoomIn, ZoomOut, Maximize as MaximizeIcon, MoveHorizontal,
-  FileText, AlertTriangle, Loader2, Search, BookOpen, X,
-  GalleryVertical, Square, Columns2, Bookmark, BookmarkPlus, Eye, EyeOff, ListTree,
+  FileText, AlertTriangle, Loader2, Search, BookOpen, X, RotateCw, PanelLeft,
+  Bookmark, BookmarkPlus, Eye, EyeOff, ListTree,
 } from 'lucide-react'
 import * as pdfjsLib from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url'
 import type { EventBus as PdfEventBus, PDFLinkService as PdfLinkServiceInstance, PDFViewer as PdfViewerInstance } from 'pdfjs-dist/web/pdf_viewer'
 import { detachViewerDocument, loadPdfViewerKit, withRoCapture, type PdfViewerKit } from './pdfViewerKit'
 import { expandTextLayerHitAreas, markSearchMatches, pageNumberOf, paintExcerptOverlays, textLayerOf } from './pdfPageTools'
-import { openExternal, copyText, excerptCreate, excerptList, pdfReaderGet, pdfReaderPatch, translateInvoke, workspaceReadRange } from '../../../lib/ipc'
+import { openExternal, copyText, excerptCreate, excerptList, translateInvoke } from '../../../lib/ipc'
+import {
+  sourceKey,
+  sourceReadRange,
+  sourceStateGet,
+  sourceStatePatch,
+  type ReaderSource,
+} from '../../../reader/readerSource'
+import { PdfThumbnails } from './PdfThumbnails'
+import { PdfLayoutMenu } from './PdfLayoutMenu'
+import { useResizableSidebar } from '../../../reader/useResizableSidebar'
 import { useDataChanged } from '../../../lib/dataChanged'
 import { showToast } from '../../../lib/toast'
-import { resolveDegrade, DUO_MIN_WIDTH, type PdfLayoutMode } from '../../../lib/pdfLayout'
+import {
+  PDF_DUO_MIN_WIDTH,
+  PDF_MODES,
+  PDF_MODE_SPEC,
+  degradeMode,
+  isContinuousMode,
+  isHorizontalMode,
+  isSpreadMode,
+  normalizeSpreadStart,
+  pdfDocProgress,
+  pdfPageLabel,
+} from 'phrontis-core/kbStore/pdfReaderSchema'
 import {
   READING_CONTEXT_LIMIT,
   clampReadingText,
@@ -21,7 +42,7 @@ import {
 } from '../../../lib/readingContext'
 import { detectScanMode, resolveScanPages } from 'phrontis-core/kbStore/scanDetect'
 import { TextSelectionBar, type SelectionRect, type TranslateState } from './TextSelectionBar'
-import type { BookScanMode, ExcerptItem, ExcerptRect, PdfBookPatch, PdfBookState, ExcerptColor, ExcerptType } from '../../../types'
+import type { BookScanMode, ExcerptItem, ExcerptRect, PdfBookPatch, PdfBookState, PdfViewMode, ExcerptColor, ExcerptType, ReaderExternalState } from '../../../types'
 import { KB_BOOKMARK_DELETE, KB_BOOKMARK_SECTION_SHOW, KB_PDF_ZOOM_FIT } from './pdfEvents'
 
 // 同源 worker（v3 classic，兼容 Electron 33 / Chromium 130——v4.5+ 依赖 toHex 未实现）
@@ -99,9 +120,12 @@ class KbRangeTransport extends pdfjsLib.PDFDataRangeTransport {
 }
 
 interface Props {
-  rootId: string
-  relPath: string
-  name: string
+  /** 旧调用口径（书架 / 知识库 / AI 教学）：未传 `source` 时按仓库源处理 */
+  rootId?: string
+  relPath?: string
+  name?: string
+  /** 统一阅读源（方案 §6）：vault / external 的差异全部在 readerSource 适配层 */
+  source?: ReaderSource
   /** 工具栏最左的返回入口（书架阅读态用）：把「返回书架」并进阅读器工具栏，
       省掉模块自己那行标题 —— 否则书名会在模块顶行与阅读器工具栏各显示一次，白占一行阅读高度。
       不传则不渲染该按钮（编辑器打开 PDF 的路径即如此）。 */
@@ -114,6 +138,16 @@ interface Props {
    *  （与 `backLabel` 那条注释同一个理由）。
    *  默认 `'full'` = 书架阅读态现状，**一行不动**。 */
   chrome?: 'full' | 'reader-only'
+  /**
+   * 壳风格（v3.66.0 单文件阅读器）：
+   * - `default` = 知识库/书架现有工具栏（一行不动）；
+   * - `reader-window` = 顶部浮动胶囊 + 2px 进度线 + 左侧缩略图栏，无知识库专用按钮。
+   */
+  chromeVariant?: 'default' | 'reader-window'
+  /** reader-window 左侧缩略图栏（默认开）。折叠只动 transform，不改内容宽度 */
+  showThumbnails?: boolean
+  /** 摘录 / 书签 / 阅读上下文是否可用（external 源必须 false，且内部另有 vault 兜底） */
+  showExcerpts?: boolean
   /** 文档装载后上报页数 → 知识库顶栏中段的「N 页」（`chrome:'reader-only'` 时才有意义）。
    *  经 ref 转发，见下方 ref 注释。 */
   onDocInfo?: (info: { pages: number }) => void
@@ -147,15 +181,52 @@ interface ViewerHandlers {
  * 画布与文本层、链接注解层、缩放口径与重排。
  *
  * 保留自研外壳：懒加载 range transport（IPC 分段读，大文件不过 IPC）、大纲/缩略图/书签左栏、
- * 全文搜索、续读进度、划词 AI 工具条、摘录、护眼、沉浸、三模式、快捷键。
+ * 全文搜索、续读进度、划词 AI 工具条、摘录、护眼、沉浸、六种阅读模式、快捷键。
  *
- * 三模式映射（都用同一个 PDFViewer 实例，靠 scrollMode/spreadMode 组合，不销毁重建）：
- * - 竖滚：ScrollMode.VERTICAL + SpreadMode.NONE
- * - 单页：ScrollMode.PAGE + SpreadMode.NONE
- * - 双页：ScrollMode.PAGE + SpreadMode.ODD（官方跨页对 = [1,2] [3,4] ... 与旧口径一致，
+ * 六模式映射（同一 PDFViewer 实例，靠 scrollMode/spreadMode 组合，不销毁重建；
+ * 映射表唯一真相源 = phrontis-core/kbStore/pdfReaderSchema 的 PDF_MODE_SPEC）：
+ * - scroll 竖滚：VERTICAL + NONE
+ * - hscroll 横滚：HORIZONTAL + NONE
+ * - vduo 竖滚双页：VERTICAL + ODD
+ * - hduo 横滚双页：HORIZONTAL + ODD
+ * - single 单页：PAGE + NONE
+ * - duo 双页：PAGE + ODD（官方跨页对 = [1,2] [3,4] ... 与旧口径一致，
  *   见 `#ensurePageViewVisible`：奇偶配对规则 parity = spreadMode − 1）
  */
-export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome = 'full', onDocInfo, onImmersiveChange }: Props) {
+export function PdfReaderView({
+  rootId,
+  relPath,
+  name,
+  source,
+  backLabel,
+  onBack,
+  chrome = 'full',
+  chromeVariant = 'default',
+  showThumbnails = true,
+  showExcerpts = true,
+  onDocInfo,
+  onImmersiveChange,
+}: Props) {
+  /**
+   * 统一阅读源：所有读写都走它（方案 §6）。旧调用只传 rootId/relPath/name，
+   * 这里补成 vault 源 —— 组件内部不再出现 `if (external)` 的数据访问分支。
+   */
+  const src = useMemo<ReaderSource>(
+    () => source ?? { kind: 'vault', rootId: rootId ?? '', relPath: relPath ?? '', name: name ?? '' },
+    [source, rootId, relPath, name],
+  )
+  const srcKey = sourceKey(src)
+  const isExternal = src.kind === 'external'
+  const isReaderWindow = chromeVariant === 'reader-window'
+  /** 只有仓库源才有摘录 / 书签 / 阅读上下文 / 知识库事件 */
+  const vaultRelPath = src.kind === 'vault' ? src.relPath : ''
+  const displayName = name ?? src.name
+  /** 外部源：不碰 excerpt*，也不弹划词 AI 条（阅读器窗口没有 AI 面板） */
+  const excerptsEnabled = !isExternal && showExcerpts !== false
+  const selectionEnabled = !isExternal
+  /** 书签存在 pdfReader.json（仓库域），external 没有落点；reader-window 也不出这个按钮 */
+  const bookmarksEnabled = !isExternal && !isReaderWindow
+
   const pdfRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null)
 
   /* 批 2：两个「上报给外层」的回调都经 ref 转发 —— 与 ViewerHandlers 同一理由
@@ -174,7 +245,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   const firstPageRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
 
   // ===== 视图态 =====
-  const [viewMode, setViewMode] = useState<PdfLayoutMode>('scroll')
+  const [viewMode, setViewMode] = useState<PdfViewMode>('scroll')
   const [pageNum, setPageNum] = useState(1)
   /** 当前缩放（**pdf.js currentScale 口径**，见 MIN_ZOOM 上方注释）；fitWidth 为真时由 pdf.js 现算后回读 */
   const [zoom, setZoom] = useState(1)
@@ -189,7 +260,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   // 镜像 ref（事件回调要读最新值，而这些回调挂在官方 eventBus 上、不宜频繁重挂）
   const pageNumRef = useRef(1)
   const zoomRef = useRef(1)
-  const viewModeRef = useRef<PdfLayoutMode>('scroll')
+  const viewModeRef = useRef<PdfViewMode>('scroll')
   const fitWidthRef = useRef(true)
   const fitPageRef = useRef(false)
   const numPagesRef = useRef(0)
@@ -243,9 +314,83 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   const [immersive, setImmersive] = useState(false)
   const [barHidden, setBarHidden] = useState(false)
 
+  // ===== reader-window（v3.66.0 单文件阅读器）=====
+  /** 浮动胶囊：静止 2.5s 淡出，鼠标移动 / 键盘唤醒 */
+  const [chromeVisible, setChromeVisible] = useState(true)
+  const chromeTimerRef = useRef(0)
+  /** 页面旋转（仅本地会话态；pdf.js 的 pagesRotation 90° 步进） */
+  const [rotation, setRotation] = useState(0)
+  /**
+   * 连续模式当前轴（竖向 / 横向）整文档滚动比例（顶部 2px 进度线）。
+   * ★ 性能（v3.66.0 §14）：**不进 state** —— 每帧 setState 会重渲染整个阅读器（含
+   *   100+ 行缩略图列表）。比例写 ref，直接把进度条 fill 的 transform 写进 DOM。
+   */
+  const scrollRatioRef = useRef(0)
+  const progressFillRef = useRef<HTMLDivElement>(null)
+  /** external 进度里的绝对滚动位置（vault 存 scrollRatio，external 存 scrollTop / scrollLeft） */
+  const externalScrollTopRef = useRef(0)
+  const externalScrollLeftRef = useRef(0)
+  /** updateviewarea → rAF 合并：一帧最多落一次进度/写回 */
+  const scrollRafRef = useRef(0)
+  const pendingScrollRef = useRef<{ top: number; left: number } | null>(null)
+  const lastScrollPatchRef = useRef<{ top: number; left: number; ratio: number } | null>(null)
+  /** 滚动活动信号：缩略图暂停 canvas 绘制 / 不跟随滚动（只在开始与停止时各 setState 一次） */
+  const [thumbScrolling, setThumbScrolling] = useState(false)
+  const thumbScrollingRef = useRef(false)
+  const thumbIdleTimerRef = useRef(0)
+  /** 滚动期间渲染完成的文本层：停滚后补做命中盒 / 搜索 / 摘录叠加（都是幂等的） */
+  const pendingTextDecoRef = useRef(new Set<number>())
+
+  /** 进度线写入（ref → DOM，不触发 React）：页码 / 模式变化时由 effect 补一次 */
+  const applyProgressLine = useCallback(() => {
+    const el = progressFillRef.current
+    if (!el) return
+    // 局部别名取自 ref（滚动路径不经过 React state：每帧 setState 会重渲染整棵树）
+    const viewMode = viewModeRef.current
+    const scrollRatio = scrollRatioRef.current
+    const pageNum = pageNumRef.current
+    const numPages = numPagesRef.current
+    el.style.transform = `scaleX(${pdfDocProgress(viewMode, scrollRatio, pageNum, numPages)})`
+  }, [])
+
+  /**
+   * 文本层装饰（命中盒补白 / 搜索高亮 / 摘录叠加）。
+   * `expandTextLayerHitAreas` 会逐 span 读 `getBoundingClientRect`（强制布局），
+   * 连续滚动时每张新页都做一次太贵 —— 滚动中改由 `onTextLayerRendered` 记账、停滚后补做。
+   */
+  const decorateTextLayer = useCallback((pageNumber: number) => {
+    const pageEl = viewerRef.current?.getPageView(pageNumber - 1)?.div as HTMLElement | undefined
+    const layer = pageEl?.querySelector<HTMLElement>('.textLayer') ?? null
+    if (!layer) return
+    expandTextLayerHitAreas(layer)
+    if (searchQueryRef.current.trim()) markSearchMatches(layer, searchQueryRef.current)
+    paintExcerptOverlays(layer, pageNumber, excerptsRef.current)
+  }, [])
+
   /* 沉浸态上报（批 2）：必须放在 `immersive` 声明**之后** —— 依赖数组在 render 期求值，
      放前面会撞 TDZ。挂载时也会跑一次（false），让外层顶栏回到可见。 */
   useEffect(() => { onImmersiveChangeRef.current?.(immersive) }, [immersive])
+
+  /* reader-window 浮动胶囊：静止 2.5s 淡出，鼠标移动 / 键盘 / 点击唤醒。
+     只切 opacity（不碰布局），且只在 reader-window 挂监听 —— 书架/知识库那条工具栏一直可见。 */
+  useEffect(() => {
+    if (!isReaderWindow) return
+    const wake = () => {
+      setChromeVisible(true)
+      window.clearTimeout(chromeTimerRef.current)
+      chromeTimerRef.current = window.setTimeout(() => setChromeVisible(false), 2500)
+    }
+    wake()
+    window.addEventListener('mousemove', wake)
+    window.addEventListener('pointerdown', wake)
+    window.addEventListener('keydown', wake)
+    return () => {
+      window.clearTimeout(chromeTimerRef.current)
+      window.removeEventListener('mousemove', wake)
+      window.removeEventListener('pointerdown', wake)
+      window.removeEventListener('keydown', wake)
+    }
+  }, [isReaderWindow])
 
   // ===== 书级状态（批次 4：书签 / 续读 / 护眼，方案 §3/§5.6/§5.7）=====
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null)
@@ -261,35 +406,61 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   const restoredRef = useRef(false)
 
   const readRange = useCallback(async (begin: number, end: number): Promise<Uint8Array> => {
-    const r = await workspaceReadRange(rootId, relPath, begin, Math.max(1, end - begin))
-    if ('error' in r && r.error) throw new Error(r.error)
+    const r = await sourceReadRange(src, begin, Math.max(1, end - begin))
+    if (!r.ok || !r.data) throw new Error(r.error || '读取失败')
     return b64ToU8(r.data)
-  }, [rootId, relPath])
+  }, [src])
+
+  /** PDF 进度载荷 + external 专属字段（vault 不认 scrollTop/scrollLeft/pdfMode，由适配层分支丢弃） */
+  type PdfProgressPatch = PdfBookPatch & { scrollTop?: number; scrollLeft?: number; pdfMode?: PdfViewMode }
 
   // ===== 续读写回（方案 §5.7：翻页/滚动节流 800ms patch；关标签/切 Tab/切文档立即 flush）=====
-  const pendingRef = useRef<{ patch: PdfBookPatch } | null>(null)
+  const pendingRef = useRef<{ patch: PdfProgressPatch } | null>(null)
   const flushTimerRef = useRef(0)
 
-  const doPatch = useCallback(async (patch: PdfBookPatch): Promise<void> => {
+  const doPatch = useCallback(async (patch: PdfProgressPatch): Promise<void> => {
     try {
-      const r = await pdfReaderPatch(rootId, relPath, patch, bookUpdatedRef.current)
-      if (r.ok && r.state) {
-        bookUpdatedRef.current = r.state.updatedAt
-        if (r.state.bookmarks) setBookmarks(r.state.bookmarks)
-      } else if (r.conflict && r.state) {
+      if (isExternal) {
+        // external 白名单：page / zoom / scrollTop / scrollLeft / pdfMode（主进程另有 sanitize）
+        const ext: Partial<Omit<ReaderExternalState, 'updatedAt'>> = {}
+        if (typeof patch.lastPage === 'number') ext.page = patch.lastPage
+        if (typeof patch.zoom === 'number') ext.zoom = patch.zoom
+        if (typeof patch.scrollTop === 'number') ext.scrollTop = Math.max(0, Math.round(patch.scrollTop))
+        if (typeof patch.scrollLeft === 'number') ext.scrollLeft = Math.max(0, Math.round(patch.scrollLeft))
+        if (patch.mode) ext.pdfMode = patch.mode
+        if (patch.pdfMode) ext.pdfMode = patch.pdfMode
+        if (!Object.keys(ext).length) return
+        const r = await sourceStatePatch(src, ext, bookUpdatedRef.current)
+        if (r.ok && r.state) {
+          bookUpdatedRef.current = r.state.updatedAt
+        } else if (r.conflict && r.state) {
+          // 与 vault 同口径：服务端回溯一次（最新阅读位置胜出）
+          bookUpdatedRef.current = r.state.updatedAt
+          const r2 = await sourceStatePatch(src, ext, r.state.updatedAt)
+          if (r2.ok && r2.state) bookUpdatedRef.current = r2.state.updatedAt
+        }
+        return
+      }
+      const r = await sourceStatePatch(src, patch, bookUpdatedRef.current)
+      const state = r.state as PdfBookState | null | undefined
+      if (r.ok && state) {
+        bookUpdatedRef.current = state.updatedAt
+        if (state.bookmarks) setBookmarks(state.bookmarks)
+      } else if (r.conflict && state) {
         // 冲突 → 以服务端为基底、本地意图覆盖（进度语义 = 最新一次阅读位置胜出），带新基准重试一次
-        bookUpdatedRef.current = r.state.updatedAt
-        const merged: PdfBookPatch = { ...patch, lastPage: patch.lastPage ?? r.state.lastPage }
-        const r2 = await pdfReaderPatch(rootId, relPath, merged, r.state.updatedAt)
-        if (r2.ok && r2.state) {
-          bookUpdatedRef.current = r2.state.updatedAt
-          if (r2.state.bookmarks) setBookmarks(r2.state.bookmarks)
+        bookUpdatedRef.current = state.updatedAt
+        const merged: PdfBookPatch = { ...patch, lastPage: patch.lastPage ?? state.lastPage }
+        const r2 = await sourceStatePatch(src, merged, state.updatedAt)
+        const state2 = r2.state as PdfBookState | null | undefined
+        if (r2.ok && state2) {
+          bookUpdatedRef.current = state2.updatedAt
+          if (state2.bookmarks) setBookmarks(state2.bookmarks)
         }
       }
     } catch { /* 写回失败静默：进度属可再生数据 */ }
-  }, [relPath, rootId])
+  }, [isExternal, src])
 
-  const scheduleProgress = useCallback((patch: PdfBookPatch, immediate = false) => {
+  const scheduleProgress = useCallback((patch: PdfProgressPatch, immediate = false) => {
     pendingRef.current = { patch: { ...(pendingRef.current?.patch ?? {}), ...patch } }
     window.clearTimeout(flushTimerRef.current)
     flushTimerRef.current = window.setTimeout(() => {
@@ -351,22 +522,6 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading])
 
-  // ===== 双页防呆降级（方案 §5.3：低于 1240px 自动降级 + toast）=====
-  const degradeToastedRef = useRef(false)
-  useEffect(() => {
-    const effective = resolveDegrade(availW, viewMode)
-    if (effective !== viewMode && viewMode === 'duo') {
-      setViewMode('single')
-      if (!degradeToastedRef.current) {
-        degradeToastedRef.current = true
-        showToast({ type: 'warning', message: `容器宽度不足 ${DUO_MIN_WIDTH}px，已自动切回单页` })
-      }
-    } else if (viewMode !== 'duo') {
-      degradeToastedRef.current = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [availW, viewMode])
-
   // ===== 缩放口径（统一到官方 viewer 的 currentScaleValue）=====
   /** 把 pdf.js 的真实 scale 回读到 UI（pdf.js 会按 MIN/MAX 与实际页宽自行决定最终值） */
   const syncZoomFromViewer = useCallback(() => {
@@ -386,6 +541,30 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     syncZoomFromViewer()
   }, [syncZoomFromViewer])
 
+  /**
+   * PDF 左侧缩略图栏（方案 §13.1）：只有 reader-window 启用拖拽 / Ctrl+B；
+   * 书架 / 知识库 / AI 教学里的 PDF 固定 152px、不绑快捷键（避免抢主窗口 Ctrl+B）。
+   * `onCommit` 在 pointerup / 双击复位后按 fitWidth 重算一次 —— 拖动期间不重排（见下方适配 effect）。
+   */
+  const rail = useResizableSidebar({
+    kind: 'pdf',
+    defaultWidth: 152,
+    min: 120,
+    max: 280,
+    enabled: isReaderWindow,
+    onCommit: () => { if (fitWidthRef.current) applyAutoScale() },
+  })
+  const {
+    open: railOpen,
+    setOpen: setRailOpen,
+    toggle: toggleRail,
+    width: railW,
+    resizing: railResizing,
+    resizerProps: railResizerProps,
+  } = rail
+  // 初值 / 父级变化同步（栏头与胶囊的按钮都改走 hook 的 toggle）
+  useEffect(() => { setRailOpen(showThumbnails) }, [showThumbnails, setRailOpen])
+
   /** 手动缩放口径（数值 scale） */
   const applyZoomScale = useCallback((z: number) => {
     const viewer = viewerRef.current
@@ -401,14 +580,36 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   }, [applyAutoScale, applyZoomScale])
 
   /** 模式 → 官方 scrollMode/spreadMode（幂等：同值赋值在 PDFViewer 里直接 return） */
-  const applyModeToViewer = useCallback((m: PdfLayoutMode, page?: number) => {
+  const applyModeToViewer = useCallback((m: PdfViewMode, page?: number) => {
     const viewer = viewerRef.current
     const kit = kitRef.current
     if (!viewer || !kit) return
-    viewer.scrollMode = m === 'scroll' ? kit.ScrollMode.VERTICAL : kit.ScrollMode.PAGE
-    viewer.spreadMode = m === 'duo' ? kit.SpreadMode.ODD : kit.SpreadMode.NONE
-    if (page && page >= 1) viewer.currentPageNumber = page
+    // 坏值兜底：外部进度文件可能被手改，映射表取不到就按默认竖滚
+    const spec = PDF_MODE_SPEC[m] ?? PDF_MODE_SPEC.scroll
+    viewer.scrollMode = kit.ScrollMode[spec.scroll]
+    viewer.spreadMode = kit.SpreadMode[spec.spread]
+    if (page && page >= 1) viewer.currentPageNumber = isSpreadMode(m) ? normalizeSpreadStart(page) : page
   }, [])
+
+  // ===== 跨页防呆降级（方案 §13.2：低于 1240px 自动降级 + 只 toast 一次）=====
+  const degradeToastedRef = useRef(false)
+  useEffect(() => {
+    // 拖动侧栏期间不重排：width 实时变但模式/适配等 pointerup 后一次到位
+    if (railResizing) return
+    const effective = degradeMode(availW, viewMode)
+    if (effective !== viewMode) {
+      viewModeRef.current = effective
+      setViewMode(effective)
+      if (!degradeToastedRef.current) {
+        degradeToastedRef.current = true
+        const label = effective === 'single' ? '单页翻页' : effective === 'hscroll' ? '横向单页' : '竖向单页'
+        showToast({ type: 'warning', message: `容器宽度不足 ${PDF_DUO_MIN_WIDTH}px，已自动降级为${label}` })
+      }
+    } else if (!isSpreadMode(viewMode)) {
+      degradeToastedRef.current = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availW, viewMode, railResizing])
 
   // ===== 续读应用（pagesinit 与 bookState 到达顺序不定，两边都来敲这扇门）=====
   const applyBookState = useCallback(() => {
@@ -426,25 +627,42 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       zoomRef.current = st.zoom
       setZoom(st.zoom)
     }
-    // 2) 视图模式（不满足宽度的 duo 直接落回 scroll，与旧口径一致）
-    const mode: PdfLayoutMode =
-      st?.mode && st.mode !== 'scroll' && resolveDegrade(availWRef.current, st.mode) === st.mode ? st.mode : 'scroll'
+    // 2) 视图模式（恢复时按当前宽度降级：vduo→scroll / hduo→hscroll / duo→single）
+    const requested: PdfViewMode = st?.mode ?? 'scroll'
+    const mode = degradeMode(availWRef.current, requested)
     viewModeRef.current = mode
     setViewMode(mode)
     applyModeToViewer(mode)
-    // 3) 口径与页码（直接作用到 viewer，不依赖 state 传播时序）
+    // 3) 口径与页码（直接作用到 viewer，不依赖 state 传播时序；跨页归一到对首）
+    const shown = isSpreadMode(mode) ? normalizeSpreadStart(page) : page
     syncScaleNow()
-    viewer.currentPageNumber = page
-    pageNumRef.current = page
-    setPageNum(page)
-    // 4) 竖滚模式按「整文档滚动比例」恢复页内位置（旧口径存的 scrollRatio 就是整文档比例）
-    const ratio = st?.scrollRatio ?? 0
-    if (mode === 'scroll' && ratio > 0.005) {
+    viewer.currentPageNumber = shown
+    pageNumRef.current = shown
+    setPageNum(shown)
+    // 4) 连续模式按「当前轴滚动比例」恢复页内位置（vault 存 scrollRatio，external 存绝对 scrollTop/Left）
+    if (isContinuousMode(mode)) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const host = containerRef.current
         if (!host) return
-        const max = host.scrollHeight - host.clientHeight
-        if (max > 40) host.scrollTop = ratio * max
+        const horizontal = isHorizontalMode(mode)
+        if (isExternal) {
+          if (horizontal && externalScrollLeftRef.current > 0) {
+            host.scrollLeft = externalScrollLeftRef.current
+            return
+          }
+          if (!horizontal && externalScrollTopRef.current > 0) {
+            host.scrollTop = externalScrollTopRef.current
+            return
+          }
+        }
+        const ratio = st?.scrollRatio ?? 0
+        if (ratio > 0.005) {
+          const max = horizontal ? host.scrollWidth - host.clientWidth : host.scrollHeight - host.clientHeight
+          if (max > 40) {
+            if (horizontal) host.scrollLeft = ratio * max
+            else host.scrollTop = ratio * max
+          }
+        }
       }))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -478,24 +696,60 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
         applyBookState()
       },
       onPageChanging: (pageNumber: number) => {
-        // 双页：官方 currentPageNumber 可能是跨页对的第二页（[1,2] 里报 2），对外统一归一到对首
-        const shown = viewModeRef.current === 'duo' && pageNumber % 2 === 0 ? pageNumber - 1 : pageNumber
+        // 跨页模式：官方 currentPageNumber 可能是跨页对的第二页（[1,2] 里报 2），对外统一归一到对首
+        const shown = isSpreadMode(viewModeRef.current) ? normalizeSpreadStart(pageNumber) : pageNumber
         if (shown === pageNumRef.current) return
         pageNumRef.current = shown
         setPageNum(shown)
+        applyProgressLine()
         if (restoredRef.current) scheduleProgress({ lastPage: shown })
       },
       onUpdateViewArea: () => {
         if (!restoredRef.current) return
-        // 滚动即失效划词浮条锚点
-        setSelInfo((prev) => (prev ? null : prev))
-        if (viewModeRef.current !== 'scroll') return
+        // 滚动即失效划词浮条锚点（无浮条时不做任何 setState）
+        if (selInfo) { setSelInfo(null); setTranslate(null) }
+        const mode = viewModeRef.current
+        if (!isContinuousMode(mode)) return
         const host = containerRef.current
         if (!host) return
-        const max = host.scrollHeight - host.clientHeight
-        if (max <= 40) return
-        const ratio = Math.min(1, Math.max(0, host.scrollTop / max))
-        scheduleProgress({ lastPage: pageNumRef.current, scrollRatio: ratio })
+        // 滚动活动信号：缩略图暂停绘制（只在 true→false 边界 setState）
+        if (!thumbScrollingRef.current) {
+          thumbScrollingRef.current = true
+          setThumbScrolling(true)
+        }
+        window.clearTimeout(thumbIdleTimerRef.current)
+        thumbIdleTimerRef.current = window.setTimeout(() => {
+          thumbScrollingRef.current = false
+          setThumbScrolling(false)
+        }, 160)
+        pendingScrollRef.current = { top: host.scrollTop, left: host.scrollLeft }
+        // rAF 合并：pdf.js 本身已按帧派发 updateviewarea，这里再并一次是为了与
+        // pagechanging / 模式切换落在同一帧，且一帧最多读一次布局（scrollWidth/Height）。
+        if (scrollRafRef.current) return
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = 0
+          const p = pendingScrollRef.current
+          pendingScrollRef.current = null
+          const hostNow = containerRef.current
+          if (!p || !hostNow || !restoredRef.current) return
+          const horizontal = isHorizontalMode(viewModeRef.current)
+          const max = horizontal
+            ? hostNow.scrollWidth - hostNow.clientWidth
+            : hostNow.scrollHeight - hostNow.clientHeight
+          if (max <= 40) return
+          const ratio = Math.min(1, Math.max(0, (horizontal ? p.left : p.top) / max))
+          // 进度线直接写 DOM（不 setState —— 每帧重渲染整个阅读器树是滚动卡顿的主因）
+          if (isReaderWindow) {
+            scrollRatioRef.current = ratio
+            applyProgressLine()
+          }
+          const last = lastScrollPatchRef.current
+          if (last && last.top === p.top && last.left === p.left && Math.abs(last.ratio - ratio) < 1e-4) return
+          lastScrollPatchRef.current = { top: p.top, left: p.left, ratio }
+          scheduleProgress(isExternal
+            ? { lastPage: pageNumRef.current, scrollTop: p.top, scrollLeft: p.left }
+            : { lastPage: pageNumRef.current, scrollRatio: ratio })
+        })
       },
       onScaleChanging: (scale: number) => {
         if (!Number.isFinite(scale) || scale <= 0) return
@@ -503,17 +757,33 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
         setZoom(scale)
       },
       onTextLayerRendered: (pageNumber: number) => {
-        const pageEl = viewerRef.current?.getPageView(pageNumber - 1)?.div as HTMLElement | undefined
-        const layer = pageEl?.querySelector<HTMLElement>('.textLayer') ?? null
-        if (!layer) return
-        // 文本层每次重建都会经过这里：命中盒 / 搜索命中 / 摘录叠加都在此重挂（都是幂等的）
-        expandTextLayerHitAreas(layer)
-        if (searchQueryRef.current.trim()) markSearchMatches(layer, searchQueryRef.current)
-        paintExcerptOverlays(layer, pageNumber, excerptsRef.current)
+        // 连续滚动期间先记账：命中盒要逐 span 读布局，和翻页渲染抢同一帧会拖慢滚动
+        if (thumbScrollingRef.current) { pendingTextDecoRef.current.add(pageNumber); return }
+        decorateTextLayer(pageNumber)
       },
       onOpenExternal: (url: string) => { void openExternal(url) },
     }
   })
+
+  /** 滚动 rAF / 缩略图暂停计时器：卸载时收尾（避免对已卸载组件 setState） */
+  useEffect(() => () => {
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current)
+    scrollRafRef.current = 0
+    window.clearTimeout(thumbIdleTimerRef.current)
+    thumbScrollingRef.current = false
+  }, [])
+
+  /** 进度线随页码 / 模式 / 页数变化补写（滚动期只走 ref，不经过这里） */
+  useEffect(() => { applyProgressLine() }, [applyProgressLine, viewMode, pageNum, numPages])
+
+  /** 停滚后补做滚动期间积压的文本层装饰 */
+  useEffect(() => {
+    if (thumbScrolling) return
+    const pending = pendingTextDecoRef.current
+    if (pending.size === 0) return
+    pendingTextDecoRef.current = new Set()
+    for (const n of pending) decorateTextLayer(n)
+  }, [thumbScrolling, decorateTextLayer])
 
   /** 只读探针（devbridge 取证口）：替代旧自研池的 `__kbPdfProbe` */
   useEffect(() => {
@@ -537,8 +807,11 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
           canvases: host?.querySelectorAll('.page canvas').length ?? 0,
           textSpans: host?.querySelectorAll('.textLayer span').length ?? 0,
           scrollTop: host ? Math.round(host.scrollTop) : 0,
+          scrollLeft: host ? Math.round(host.scrollLeft) : 0,
           scrollWidth: host?.scrollWidth ?? 0,
           clientWidth: host?.clientWidth ?? 0,
+          spread: isSpreadMode(viewModeRef.current),
+          horizontal: isHorizontalMode(viewModeRef.current),
         }
       },
     }
@@ -620,19 +893,29 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     if (!pagesReady) return
     viewModeRef.current = viewMode
     applyModeToViewer(viewMode)
-    // duo 的跨页对会把可用宽对半（#pageWidthScaleFactor=2），模式一变必须重算口径
+    // 跨页（竖向/翻页）的对半口径由 pdf.js 的 #pageWidthScaleFactor 处理，模式一变必须重算缩放
     if (fitWidthRef.current) applyAutoScale()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, pagesReady, applyModeToViewer, applyAutoScale])
 
-  // 自动适配口径变化（容器尺寸 / 整页↔适宽切换）→ 重新算 scale
+  // 页面旋转（reader-window 浮动胶囊）：pdf.js 按 90° 步进重排页面盒，不重建 viewer
+  useEffect(() => {
+    if (!pagesReady) return
+    const viewer = viewerRef.current
+    if (!viewer) return
+    viewer.pagesRotation = rotation
+  }, [rotation, pagesReady])
+
+  // 自动适配口径变化（容器尺寸 / 整页↔适宽切换）→ 重新算 scale。
+  // ⚠️ 拖侧栏期间跳过：宽度实时变但重排只在 pointerup 的 onCommit 做一次（方案 §13.1）。
   useEffect(() => {
     if (!pagesReady || !fitWidth) return
     fitWidthRef.current = true
     fitPageRef.current = fitPage
+    if (railResizing) return
     applyAutoScale()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitWidth, fitPage, availW, availH, pagesReady, applyAutoScale])
+  }, [fitWidth, fitPage, availW, availH, pagesReady, applyAutoScale, railResizing])
 
   // 手动缩放（数值 scale）
   useEffect(() => {
@@ -649,6 +932,17 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     setError('')
     setSearchHits([])
     setSearchQuery('')
+    setRotation(0)
+    scrollRatioRef.current = 0
+    pendingScrollRef.current = null
+    lastScrollPatchRef.current = null
+    if (scrollRafRef.current) { cancelAnimationFrame(scrollRafRef.current); scrollRafRef.current = 0 }
+    window.clearTimeout(thumbIdleTimerRef.current)
+    thumbScrollingRef.current = false
+    setThumbScrolling(false)
+    pendingTextDecoRef.current.clear()
+    externalScrollTopRef.current = 0
+    externalScrollLeftRef.current = 0
     // 换文档：续读/页就绪标记一律重置（否则新文档会套用旧文档的续读结果）
     bookLoadedRef.current = false
     bookStateRef.current = null
@@ -658,12 +952,16 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     setViewerReady(false)
     void (async () => {
       try {
-        const probe = await workspaceReadRange(rootId, relPath, 0, 4096)
-        if ('error' in probe && probe.error) throw new Error(probe.error)
+        const probe = await sourceReadRange(src, 0, 4096)
+        if (!probe.ok || !probe.data) throw new Error(probe.error || '读取失败')
         if (!alive) return
         const head = b64ToU8(probe.data)
-        const transport = new KbRangeTransport(probe.size, head.length > 0 ? head : null, readRange)
-        const task = pdfjsLib.getDocument({ range: transport, disableAutoFetch: false, rangeChunkSize: CHUNK })
+        const transport = new KbRangeTransport(probe.size ?? head.length, head.length > 0 ? head : null, readRange)
+        // disableAutoFetch（v3.66.0 §14 排查结论）：range transport 这条路径下 pdf.js **本来就强制**
+        // 关掉自动预取（pdf.worker `pdfManagerArgs.disableAutoFetch ||= fullRequest.isStreamingSupported`，
+        // 而 PDFDataTransportStream 默认 isStreamingSupported=true）。显式写出该值只为钉住意图：
+        // 将来若改成 disableStream 的流式 transport，行为不会悄悄变成「整份文件按块拉完」。
+        const task = pdfjsLib.getDocument({ range: transport, disableAutoFetch: true, rangeChunkSize: CHUNK })
         const pdf = await task.promise
         if (!alive) { void task.destroy(); return }
         pdfRef.current = pdf
@@ -693,7 +991,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       setHasProgressBook(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootId, relPath])
+  }, [srcKey])
 
   // ===== 当前页阅读上下文（AI 教学「对话」输入卡取用；方案 docs/ai-teaching-tutor-mode-plan.md §2.4）=====
   /** 请求序号守卫：快速翻页时旧请求回来直接丢（只认最后一次） */
@@ -701,7 +999,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   const readingTimerRef = useRef(0)
 
   useEffect(() => {
-    if (loading || numPages === 0) return
+    if (isExternal || loading || numPages === 0) return
     const pdf = pdfRef.current
     if (!pdf) return
     const page = pageNum
@@ -716,13 +1014,13 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
           const text = clampReadingText(pdfPageText(tc.items), READING_CONTEXT_LIMIT)
           if (!text.trim()) {
             // 扫描页 / 无可读文本：清空，宁可没有也不要拿上一页冒充
-            clearReadingContextOf(relPath)
+            clearReadingContextOf(vaultRelPath)
             return
           }
-          publishReadingContext({ relPath, kind: 'pdf', page, label: `第 ${page} 页`, text })
+          publishReadingContext({ relPath: vaultRelPath, kind: 'pdf', page, label: `第 ${page} 页`, text })
         } catch {
           // 辅助上下文：提取失败静默（不能影响阅读），但要把旧页内容撤掉
-          if (seq === readingSeqRef.current) clearReadingContextOf(relPath)
+          if (seq === readingSeqRef.current) clearReadingContextOf(vaultRelPath)
         }
       })()
     }, 260)
@@ -732,10 +1030,10 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       readingSeqRef.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageNum, loading, numPages, relPath])
+  }, [pageNum, loading, numPages, vaultRelPath, isExternal])
 
   /** 卸载 / 换文件：只清自己发布的那一份（别误清刚打开的另一份资料） */
-  useEffect(() => () => { clearReadingContextOf(relPath) }, [relPath])
+  useEffect(() => () => { if (vaultRelPath) clearReadingContextOf(vaultRelPath) }, [vaultRelPath])
 
   // 加载完 → 读书级状态（进度/模式/缩放/护眼/书签）→ 交给 applyBookState 落到 viewer
   useEffect(() => {
@@ -744,22 +1042,45 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     void (async () => {
       let restored: PdfBookState | null = null
       try {
-        const r = await pdfReaderGet(rootId, relPath)
-        if (r.ok && r.state) {
-          restored = r.state
-          bookUpdatedRef.current = r.state.updatedAt
+        const st = await sourceStateGet(src)
+        if (isExternal) {
+          // 外部源回 page / zoom / scrollTop / scrollLeft / pdfMode：映射成内部的续读形状（bookmarks 恒空）
+          const ext = st as ReaderExternalState | null
+          if (ext) {
+            bookUpdatedRef.current = ext.updatedAt
+            const top = typeof ext.scrollTop === 'number' && Number.isFinite(ext.scrollTop) ? Math.max(0, ext.scrollTop) : 0
+            const left = typeof ext.scrollLeft === 'number' && Number.isFinite(ext.scrollLeft) ? Math.max(0, ext.scrollLeft) : 0
+            externalScrollTopRef.current = top
+            externalScrollLeftRef.current = left
+            // 外部记录不经 vault 的 coerceBookState：坏值就地回落 scroll，避免污染 viewMode
+            const savedMode: PdfViewMode = ext.pdfMode && PDF_MODES.includes(ext.pdfMode) ? ext.pdfMode : 'scroll'
+            restored = {
+              updatedAt: ext.updatedAt,
+              lastPage: ext.page ?? 1,
+              totalPages: 0,
+              scrollRatio: 0,
+              mode: savedMode,
+              zoom: typeof ext.zoom === 'number' && Number.isFinite(ext.zoom) ? ext.zoom : 1,
+              eyeCare: false,
+              bookmarks: [],
+            }
+          }
+        } else if (st && 'lastPage' in st) {
+          restored = st
+          bookUpdatedRef.current = st.updatedAt
           if (!alive) return
-          setBookmarks(r.state.bookmarks ?? [])
-          if (r.state.scan) setScanMode(r.state.scan)
-          if (r.state.scanPages) setScanPages(r.state.scanPages)
-          if (r.state.eyeCare) setEyeCare(true)
+          setBookmarks(st.bookmarks ?? [])
+          if (st.scan) setScanMode(st.scan)
+          if (st.scanPages) setScanPages(st.scanPages)
+          if (st.eyeCare) setEyeCare(true)
         }
       } catch { /* 无进度/读取失败 → 从头看 */ }
       if (!alive) return
       bookStateRef.current = restored
       bookLoadedRef.current = true
-      // 首读登记总页数（书架侧栏进度条分母）；文件更换页数变化时顺手校正
-      if (restored?.totalPages !== numPages) {
+      // 首读登记总页数（书架侧栏进度条分母）；文件更换页数变化时顺手校正。
+      // external 状态没有 totalPages 字段（也不给书架用），跳过。
+      if (!isExternal && restored?.totalPages !== numPages) {
         bookUpdatedRef.current = restored?.updatedAt
         void doPatch({ totalPages: numPages })
       }
@@ -767,7 +1088,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     })()
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, numPages])
+  }, [loading, numPages, srcKey, isExternal])
 
   // ===== 扫描版探测（轻量方案）：均匀抽样 ≤6 页 getTextContent 字符计数 → full/partial/no。
   // 结论落盘一次（pdfReader.scan，书架角标复用）；'full' 不落盘（缺省即 full）。
@@ -775,6 +1096,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   /** 页级降级（A5）：逐页 scanned 布尔；null = 未探测/无需（scanMode==='full'） */
   const [scanPages, setScanPages] = useState<boolean[] | null>(null)
   useEffect(() => {
+    if (isExternal) return
     if (loading || numPages === 0) return
     if (scanMode) return // 已有结论（持久化或本次已测）
     let alive = true
@@ -805,6 +1127,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   // ===== 页级扫描降级（A5）：仅 scanMode!=='full' 时逐页 getTextContent（分片空闲执行 200ms）=====
   // 结论落盘 pdfReader.scanPages；禁止阻塞首屏。
   useEffect(() => {
+    if (isExternal) return
     if (loading || numPages === 0) return
     if (!scanMode || scanMode === 'full') return
     if (scanPages !== null) return // 已探测（持久化或本次已测）
@@ -870,6 +1193,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   // 收掉左右侧栏能显著把页面放大；反之高度是瓶颈，收侧栏对页面大小毫无帮助，就不打扰用户。
   const spaceAskedRef = useRef(false)
   useEffect(() => {
+    if (isExternal || isReaderWindow) return
     if (spaceAskedRef.current || loading || numPages === 0) return
     const { w, h } = firstPageRef.current
     if (!w || !h) return
@@ -913,9 +1237,11 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     if (!viewer || !pagesReadyRef.current) return
     const total = viewer.pagesCount || numPagesRef.current || 1
     const target = Math.max(1, Math.min(Math.round(num), total))
-    if (viewModeRef.current === 'scroll') viewer.scrollPageIntoView({ pageNumber: target })
-    else viewer.currentPageNumber = target
-    const shown = viewModeRef.current === 'duo' && target % 2 === 0 ? target - 1 : target
+    const mode = viewModeRef.current
+    // 跨页先归一到对首：输入 4 在双页模式落到 [3,4]
+    const shown = isSpreadMode(mode) ? normalizeSpreadStart(target) : target
+    if (isContinuousMode(mode)) viewer.scrollPageIntoView({ pageNumber: shown })
+    else viewer.currentPageNumber = shown
     pageNumRef.current = shown
     setPageNum(shown)
     if (restoredRef.current) scheduleProgress({ lastPage: shown })
@@ -929,25 +1255,34 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     else viewer.previousPage()
   }, [])
 
-  // ===== 模式切换 =====
-  const switchMode = useCallback((m: PdfLayoutMode) => {
-    if (m === viewModeRef.current) return
-    if (m === 'duo' && availW < DUO_MIN_WIDTH) {
-      showToast({ type: 'warning', message: `容器宽度不足 ${DUO_MIN_WIDTH}px，已自动切回单页` })
-      m = 'single'
+  // ===== 模式切换（六种；浮动胶囊与默认工具栏共用 PdfLayoutMenu）=====
+  const switchMode = useCallback((next: PdfViewMode) => {
+    let m = next
+    if (isSpreadMode(m) && availW < PDF_DUO_MIN_WIDTH) {
+      m = degradeMode(availW, m)
+      const label = m === 'single' ? '单页翻页' : m === 'hscroll' ? '横向单页' : '竖向单页'
+      showToast({ type: 'warning', message: `容器宽度不足 ${PDF_DUO_MIN_WIDTH}px，已自动降级为${label}` })
     }
-    // 竖滚 ↔ 翻页：官方 viewer 自己按当前页码重建视图（重建后按该页定位）
+    if (m === viewModeRef.current) return
+    // 连续 ↔ 翻页：官方 viewer 自己按当前页码重建视图（重建后按该页定位）
     const keep = pageNumRef.current
+    const shown = isSpreadMode(m) ? normalizeSpreadStart(keep) : keep
     viewModeRef.current = m
     setViewMode(m)
-    applyModeToViewer(m, keep)
-    scheduleProgress({ mode: m }, true)
+    applyModeToViewer(m, shown)
+    if (shown !== keep) {
+      pageNumRef.current = shown
+      setPageNum(shown)
+    }
+    // vault 写 mode；external 写 pdfMode（doPatch 按源分支映射，另一键在适配层丢弃）
+    scheduleProgress({ mode: m, pdfMode: m }, true)
   }, [applyModeToViewer, availW, scheduleProgress])
 
   // ===== 书签（方案 §5.6：当页增删 + 列表备注）=====
   const currentPageForBookmark = () => pageNumRef.current
 
   const toggleBookmark = useCallback(() => {
+    if (!bookmarksEnabled) return
     const page = currentPageForBookmark()
     const has = bookmarks.some((b) => b.page === page)
     const next = has
@@ -958,8 +1293,8 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     scheduleProgress({ bookmarks: next }, true)
     // 只在「新增」时把左栏切到书签区：面板 section 是它的内部 state，不通知的话
     // 用户在目录区点收藏会看不到任何反馈（列表已更新，只是没显示）。
-    if (!has) window.dispatchEvent(new CustomEvent(KB_BOOKMARK_SECTION_SHOW, { detail: { relPath } }))
-  }, [bookmarks, scheduleProgress, relPath])
+    if (!has) window.dispatchEvent(new CustomEvent(KB_BOOKMARK_SECTION_SHOW, { detail: { relPath: vaultRelPath } }))
+  }, [bookmarks, bookmarksEnabled, scheduleProgress, vaultRelPath])
 
   const setBookmarkNote = useCallback((page: number, note: string) => {
     const next = bookmarks
@@ -976,9 +1311,10 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
    * PDF 书签身份 = 页码，故 `id` 口径为 `String(page)`。
    */
   useEffect(() => {
+    if (!bookmarksEnabled) return
     const onDel = (e: Event) => {
       const d = (e as CustomEvent).detail as { relPath?: string; id?: string } | undefined
-      if (!d?.id || d.relPath !== relPath) return
+      if (!d?.id || d.relPath !== vaultRelPath) return
       const next = bookmarks.filter((b) => String(b.page) !== d.id)
       if (next.length === bookmarks.length) return
       setBookmarks(next)
@@ -987,7 +1323,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     }
     window.addEventListener(KB_BOOKMARK_DELETE, onDel)
     return () => window.removeEventListener(KB_BOOKMARK_DELETE, onDel)
-  }, [bookmarks, relPath, scheduleProgress])
+  }, [bookmarks, bookmarksEnabled, vaultRelPath, scheduleProgress])
 
   // ===== 护眼（方案 §5.9：容器级 filter，书级记忆；不碰全局主题变量）=====
   const toggleEyeCare = useCallback(() => {
@@ -1038,6 +1374,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   // ===== 划词 AI 工具条（方案 §6）+ 划选摘录（摘录先行批次）=====
   // （selInfo / translate / closeSelBar 三个声明的位次上提到「划词浮条」段：官方事件桥要读 setSelInfo）
   const evalSelection = useCallback(() => {
+    if (!selectionEnabled) return
     const sel = window.getSelection()
     const root = rootRef.current
     if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !root) {
@@ -1073,9 +1410,10 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       }
     }
     setSelInfo({ rect: { left: r0.left, top: r0.top, width: r0.width, height: r0.height }, text, page, rects })
-  }, [])
+  }, [selectionEnabled])
 
   useEffect(() => {
+    if (!selectionEnabled) return
     const onMouseUp = () => { window.setTimeout(evalSelection, 0) }
     const onSelChange = () => {
       const sel = window.getSelection()
@@ -1087,7 +1425,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       document.removeEventListener('mouseup', onMouseUp)
       document.removeEventListener('selectionchange', onSelChange)
     }
-  }, [evalSelection, closeSelBar])
+  }, [evalSelection, closeSelBar, selectionEnabled])
 
   // ===== 摘录（摘录先行批次）：列表 + 正文高亮叠加 =====
   const [excerpts, setExcerpts] = useState<ExcerptItem[]>([])
@@ -1096,23 +1434,25 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   useEffect(() => {
     let alive = true
     setExcerpts([])
-    void excerptList(rootId, relPath).then((r) => {
+    if (!excerptsEnabled || src.kind !== 'vault') return () => { alive = false }
+    void excerptList(src.rootId, src.relPath).then((r) => {
       if (alive && r.ok) setExcerpts(r.excerpts ?? [])
     }).catch(() => { /* 摘录读取失败不阻塞阅读 */ })
     return () => { alive = false }
-  }, [rootId, relPath])
+  }, [srcKey, excerptsEnabled, src])
   useDataChanged('excerpt', () => {
-    void excerptList(rootId, relPath).then((r) => {
+    if (!excerptsEnabled || src.kind !== 'vault') return
+    void excerptList(src.rootId, src.relPath).then((r) => {
       if (r.ok) setExcerpts(r.excerpts ?? [])
     }).catch(() => { /* 忽略 */ })
   })
 
   const onCreateExcerpt = useCallback((color: ExcerptColor, type: ExcerptType, note?: string) => {
-    if (!selInfo) return
-    void excerptCreate(rootId, relPath, { kind: 'pdf', text: selInfo.text, page: selInfo.page, rects: selInfo.rects, color, type, note }).catch(() => { /* 创建失败不打扰阅读 */ })
+    if (!excerptsEnabled || !selInfo || src.kind !== 'vault') return
+    void excerptCreate(src.rootId, src.relPath, { kind: 'pdf', text: selInfo.text, page: selInfo.page, rects: selInfo.rects, color, type, note }).catch(() => { /* 创建失败不打扰阅读 */ })
     closeSelBar()
     window.getSelection()?.removeAllRanges()
-  }, [rootId, relPath, closeSelBar, selInfo])
+  }, [src, excerptsEnabled, closeSelBar, selInfo])
 
   /** 摘录高亮叠加：把摘录 rects（文本层百分比）画进各页 .textLayer（官方结构）。 */
   const applyExcerptOverlays = useCallback(() => {
@@ -1150,17 +1490,17 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
 
   /** 讲题（2026-09-21 反馈：阅读器不出题 —— 原 intent='quiz' 分支已整条删除，不留不可达代码） */
   const doAsk = useCallback(() => {
-    if (!selInfo) return
+    if (!selInfo || src.kind !== 'vault') return
     const excerpt = selInfo.text.trim().slice(0, 1200)
-    const head = `我正在阅读 PDF《${name}》第 ${selInfo.page} 页，选了下面这段内容：\n\n「${excerpt}」\n\n`
+    const head = `我正在阅读 PDF《${displayName}》第 ${selInfo.page} 页，选了下面这段内容：\n\n「${excerpt}」\n\n`
     const question = head + '请讲解这段内容：先讲清涉及的概念/公式，再给一个可操作的例子或推演步骤。'
     // state+props 范式（ISS-2026-09-04-07）：事件只送意图，payload 由 App 落 state 后经 props 下发
     window.dispatchEvent(new CustomEvent('kb-ai-teaching-ask', {
-      detail: { question, source: { type: 'pdf', relPath, page: selInfo.page, excerpt } },
+      detail: { question, source: { type: 'pdf', relPath: src.relPath, page: selInfo.page, excerpt } },
     }))
     closeSelBar()
     showToast({ type: 'info', message: '已跳转 AI 教学并带上选段上下文' })
-  }, [closeSelBar, name, relPath, selInfo])
+  }, [closeSelBar, displayName, src, selInfo])
 
   /** 全文搜索：逐页取文本（v1 保留；与渲染层无关，直接走 PDFDocumentProxy） */
   const searchText = useCallback(async (q: string) => {
@@ -1187,15 +1527,15 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     }
   }, [goPage])
 
-  /** 搜索命中高亮：文本层重建与关键词变化时都要重挂（幂等） */
+  /** 搜索命中高亮：文本层重建与关键词变化时都要重挂（幂等；滚动期跳过，停滚后由 thumbScrolling 变化补跑） */
   useEffect(() => {
-    if (loading) return
+    if (loading || thumbScrolling) return
     const host = containerRef.current
     if (!host) return
     for (const layer of host.querySelectorAll<HTMLElement>('.textLayer')) {
       markSearchMatches(layer, searchQuery)
     }
-  }, [searchQuery, pageNum, loading, viewMode])
+  }, [searchQuery, pageNum, loading, viewMode, thumbScrolling])
 
   /** 沉浸：进入/退出重置悬浮条显示 */
   const toggleImmersive = useCallback(() => {
@@ -1270,6 +1610,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       else if ((e.key === '-' || e.key === '_') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); zoomBy(1 / 1.2) }
       else if (e.key === '0' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); resetFit() }
       else if (e.key === 'f' && (e.ctrlKey || e.metaKey)) {
+        if (isReaderWindow) return
         e.preventDefault()
         setSideTab('search')
         const input = document.getElementById('kb-pdf-search-input') as HTMLInputElement | null
@@ -1289,21 +1630,29 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [closeSelBar, immersive, selInfo, sideTab, stepPage, toggleImmersive, zoomBy, resetFit])
+  }, [closeSelBar, immersive, isReaderWindow, selInfo, sideTab, stepPage, toggleImmersive, zoomBy, resetFit])
 
-  // 批次 6：当前页广播（左栏大纲态跟随高亮）+ 左栏跳页请求承接
+  // 批次 6：当前页广播（左栏大纲态跟随高亮）+ 左栏跳页请求承接。
+  // 外部源没有书架左栏（也没有 relPath 身份），整条通道不参与。
+  // ★ 六模式兼容：左栏 PdfRailPanel 尚按 `mode === 'duo'` 判跨页（不在 R2 的文件边界内），
+  //   故广播时把任何跨页模式（vduo/hduo/duo）统一映射成 'duo'，另附 spread 布尔供后续接线。
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('kb-pdf-page-changed', { detail: { relPath, page: pageNum, mode: viewMode } }))
-  }, [pageNum, viewMode, relPath])
+    if (!vaultRelPath) return
+    const spread = isSpreadMode(viewMode)
+    window.dispatchEvent(new CustomEvent('kb-pdf-page-changed', {
+      detail: { relPath: vaultRelPath, page: pageNum, mode: spread ? 'duo' : viewMode, spread },
+    }))
+  }, [pageNum, viewMode, vaultRelPath])
   useEffect(() => {
+    if (!vaultRelPath) return
     const on = (e: Event) => {
       const d = (e as CustomEvent).detail as { relPath?: string; page?: number } | undefined
-      if (!d?.relPath || d.relPath !== relPath || typeof d.page !== 'number') return
+      if (!d?.relPath || d.relPath !== vaultRelPath || typeof d.page !== 'number') return
       goPage(d.page)
     }
     window.addEventListener('kb-pdf-goto-page', on)
     return () => window.removeEventListener('kb-pdf-goto-page', on)
-  }, [goPage, relPath])
+  }, [goPage, vaultRelPath])
 
   // 命令面板「PDF 适应窗口」承接（动作与上面 Ctrl+0 分支同一个 resetFit，不新写逻辑）。
   // ★ 只认**当前可见**的那个实例：Tab 是 display:none 保活，书架一本 + 笔记里打开的 PDF 附件
@@ -1320,6 +1669,10 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   }, [resetFit])
 
   // ===== 渲染 =====
+  /** 跨页当前页对的末页（末页单收时 = null，不显示 `-x`） */
+  const spreadEnd = isSpreadMode(viewMode) && pageNum < numPages ? Math.min(pageNum + 1, numPages) : null
+  /** 已到末页（翻页/连续统一口径；跨页看页对末页：11-12 后不能再翻） */
+  const atEnd = isSpreadMode(viewMode) ? pageNum + 1 >= numPages : pageNum >= numPages
   const toolbar = (
     <div className={`kb-fit kb-fit-pdfread kb-chrome-flat flex shrink-0 items-center gap-1.5 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2 py-1 text-[12px] text-[var(--text-secondary)] ${immersive ? 'hidden' : ''}`}>
       {onBack && (
@@ -1337,27 +1690,15 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
       {chrome === 'full' && (
         <>
           <FileText size={13} className="text-[var(--text-tertiary)]" />
-          <span className="max-w-[220px] truncate text-[var(--text-primary)]">{name}</span>
+          <span className="max-w-[220px] truncate text-[var(--text-primary)]">{displayName}</span>
           <span className="kb-l3 text-[var(--text-tertiary)]">{numPages} 页</span>
           <div className="mx-1 h-4 w-px bg-[var(--border-color)]" />
         </>
       )}
-      {/* 三模式切换（方案 §5.2：竖滚默认）。
-          文字按容器宽度退化（见 styles/index.css 的 .kb-fit 段）：容器 <770px 隐模式名、<668px 隐计数、
-          <920px 先隐右侧功能按钮文字。title 保留 → 隐去后悬停仍可读。 */}
-      <div className="flex items-center overflow-hidden rounded border border-[var(--border-color)]">
-        <button onClick={() => switchMode('scroll')} data-tip="竖滚模式" aria-label="竖滚模式"
-          className={`flex items-center gap-1 px-1.5 py-0.5 ${viewMode === 'scroll' ? 'bg-[var(--bg-hover)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)]'}`}>
-          <GalleryVertical size={12} /><span className="kb-l2">竖滚</span>
-        </button>
-        <button onClick={() => switchMode('single')} data-tip="单页模式" aria-label="单页模式"
-          className={`flex items-center gap-1 border-x border-[var(--border-color)] px-1.5 py-0.5 ${viewMode === 'single' ? 'bg-[var(--bg-hover)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)]'}`}>
-          <Square size={12} /><span className="kb-l2">单页</span>
-        </button>
-        <button onClick={() => switchMode('duo')} data-tip="双页模式（需宽 ≥1240px）" aria-label="双页模式（需宽 ≥1240px）"
-          className={`flex items-center gap-1 px-1.5 py-0.5 ${viewMode === 'duo' ? 'bg-[var(--bg-hover)] text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)]'}`}>
-          <Columns2 size={12} /><span className="kb-l2">双页</span>
-        </button>
+      {/* 六模式菜单（方案 §13.2：竖向/横向 × 单页/双页，再分滚动/翻页）。
+          与 reader-window 浮动胶囊共用同一个 PdfLayoutMenu，避免两套模式 UI。 */}
+      <div className="flex items-center rounded border border-[var(--border-color)] px-0.5">
+        <PdfLayoutMenu mode={viewMode} onChange={switchMode} />
       </div>
       <div className="mx-1 h-4 w-px bg-[var(--border-color)]" />
       <button onClick={() => stepPage(-1)} disabled={pageNum <= 1} data-tip="上一页" aria-label="上一页" data-keys="PageUp,←"
@@ -1369,8 +1710,8 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
         onChange={(e) => { const n = parseInt(e.target.value, 10); if (!Number.isNaN(n)) goPage(n) }}
         className="w-11 rounded border border-[var(--border-color)] bg-[var(--bg-primary)] px-1 py-0.5 text-center text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
       />
-      <span className="kb-l3 text-[var(--text-tertiary)]">/ {numPages}</span>
-      <button onClick={() => stepPage(1)} disabled={viewMode !== 'duo' && pageNum >= numPages} data-tip="下一页" aria-label="下一页" data-keys="PageDown,→"
+      <span className="kb-l3 text-[var(--text-tertiary)]">{spreadEnd !== null ? `-${spreadEnd} / ${numPages}` : `/ ${numPages}`}</span>
+      <button onClick={() => stepPage(1)} disabled={atEnd} data-tip="下一页" aria-label="下一页" data-keys="PageDown,→"
         className="rounded p-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40">
         <ChevronRight size={15} />
       </button>
@@ -1456,7 +1797,7 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
   const floatingBar = (
     <div className={`pointer-events-none fixed inset-x-0 bottom-3 z-50 flex justify-center transition-opacity duration-500 ${immersive && !barHidden ? 'opacity-100' : 'opacity-0'}`}>
       <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/95 px-3 py-1.5 text-[12px] text-[var(--text-secondary)] shadow-lg backdrop-blur">
-        <span className="text-[var(--text-primary)]">{viewMode === 'duo' ? `${pageNum}-${Math.min(pageNum + 1, numPages)}` : pageNum} / {numPages} 页</span>
+        <span className="text-[var(--text-primary)]">{pdfPageLabel(viewMode, pageNum, numPages)} 页</span>
         <button onClick={() => stepPage(-1)} className="rounded p-0.5 hover:bg-[var(--bg-hover)]"><ChevronLeft size={14} /></button>
         <button onClick={() => stepPage(1)} className="rounded p-0.5 hover:bg-[var(--bg-hover)]"><ChevronRight size={14} /></button>
         <div className="mx-1 h-4 w-px bg-[var(--border-color)]" />
@@ -1465,6 +1806,97 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
         <button onClick={toggleImmersive} data-tip="退出沉浸" aria-label="退出沉浸" data-keys="Esc" className="rounded px-1.5 py-0.5 text-[var(--accent)] hover:bg-[var(--bg-hover)]">退出</button>
       </div>
     </div>
+  )
+
+  // ===== reader-window chrome（方案 §5.8）=====
+  /** 顶部 2px 进度线：连续模式用当前轴滚动比例，翻页模式用页数比例（口径见 pdfReaderSchema.pdfDocProgress）。
+   *  ★ 滚动期由 `onUpdateViewArea` 直接写 fill 的 transform（见 scrollRatioRef 注释），这里只保留 ref。 */
+  /** 侧栏动效：只动 transform（220ms），内容区宽度恒定 —— 折叠不触发 fitWidth 重排；
+      拖拽宽度期间禁用 transition（跟手，结束后 onCommit 重排一次） */
+  const reduceMotion = useMemo(() => {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches } catch { return false }
+  }, [])
+  const railTransition = reduceMotion || railResizing ? 'none' : 'transform 220ms var(--ease-kb, cubic-bezier(0.22, 0.68, 0.32, 1))'
+  /** 收放动画窗口：只在这 260ms 内挂 will-change（常驻会让 PDF 大图层一直占显存） */
+  const [railAnimating, setRailAnimating] = useState(false)
+  const railAnimTimerRef = useRef(0)
+  const railFirstRunRef = useRef(true)
+  useEffect(() => {
+    // 首次挂载不是「用户收放」：不要把首屏缩略图绘制推迟 260ms
+    if (railFirstRunRef.current) { railFirstRunRef.current = false; return }
+    if (reduceMotion) { setRailAnimating(false); return }
+    setRailAnimating(true)
+    window.clearTimeout(railAnimTimerRef.current)
+    railAnimTimerRef.current = window.setTimeout(() => setRailAnimating(false), 260)
+    return () => { window.clearTimeout(railAnimTimerRef.current) }
+  }, [railOpen, reduceMotion])
+  const railWillChange = railAnimating || railResizing ? 'transform' : undefined
+
+  const readerProgressLine = (
+    <div data-wb="pdfProgress" className="pointer-events-none absolute inset-x-0 top-0 z-30 h-[2px] overflow-hidden">
+      {/* 初值 scaleX(0)，挂载后由 applyProgressLine 写入；不参与 React 渲染 */}
+      <div ref={progressFillRef} className="h-full origin-left bg-[var(--accent)]" style={{ transform: 'scaleX(0)' }} />
+    </div>
+  )
+
+  const readerChrome = (
+    <div className={`pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center transition-opacity duration-300 ${chromeVisible ? 'opacity-100' : 'opacity-0'}`}>
+      <div data-wb="pdfReaderChrome" className="pointer-events-auto flex items-center gap-1 rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/95 px-2 py-1 text-[12px] text-[var(--text-secondary)] shadow-lg backdrop-blur">
+        <button onClick={toggleRail} aria-pressed={railOpen}
+          data-tip={railOpen ? '隐藏缩略图' : '显示缩略图'} aria-label={railOpen ? '隐藏缩略图' : '显示缩略图'}
+          className={`rounded p-1 ${railOpen ? 'text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'}`}>
+          <PanelLeft size={14} />
+        </button>
+        <div className="mx-0.5 h-4 w-px bg-[var(--border-color)]" />
+        <input
+          aria-label="页码"
+          value={pageNum}
+          onChange={(e) => { const n = parseInt(e.target.value, 10); if (!Number.isNaN(n)) goPage(n) }}
+          className="w-9 rounded border border-[var(--border-color)] bg-[var(--bg-primary)] px-1 py-0.5 text-center text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+        />
+        <span className="px-0.5 tabular-nums text-[var(--text-tertiary)]">{spreadEnd !== null ? `-${spreadEnd} / ${numPages}` : `/ ${numPages}`}</span>
+        <div className="mx-0.5 h-4 w-px bg-[var(--border-color)]" />
+        <PdfLayoutMenu mode={viewMode} onChange={switchMode} />
+        <div className="mx-0.5 h-4 w-px bg-[var(--border-color)]" />
+        <button onClick={() => zoomBy(1 / 1.2)} data-tip="缩小" aria-label="缩小" className="rounded p-1 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"><ZoomOut size={14} /></button>
+        <button onClick={() => zoomBy(1.2)} data-tip="放大" aria-label="放大" className="rounded p-1 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"><ZoomIn size={14} /></button>
+        <button onClick={fitToWidth} data-tip="适合宽度" aria-label="适合宽度"
+          className={`rounded p-1 ${fitWidth ? 'text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'}`}>
+          <MoveHorizontal size={14} />
+        </button>
+        <button onClick={() => setRotation((r) => (r + 90) % 360)} data-tip="旋转 90°" aria-label="旋转 90°"
+          className={`rounded p-1 ${rotation !== 0 ? 'text-[var(--accent)]' : 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'}`}>
+          <RotateCw size={14} />
+        </button>
+      </div>
+    </div>
+  )
+
+  /** 官方 viewer 主体（两种壳共用；container 必须是绝对定位 DIV、viewer 是它的首个子 DIV） */
+  const viewerBody = (
+    <>
+      <div ref={containerRef} onPointerDown={startPan} className="kb-pdf-scroll absolute inset-0 overflow-auto">
+        <div ref={viewerElRef} className="pdfViewer" />
+      </div>
+      {/* 页边悬浮箭头（仅翻页模式；沉浸时隐藏） */}
+      {!immersive && !isContinuousMode(viewMode) && (
+        <>
+          <button onClick={() => stepPage(-1)} disabled={pageNum <= 1} data-tip="上一页" aria-label="上一页"
+            className="kb-pop absolute left-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/90 text-[var(--text-secondary)] opacity-60 shadow transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100 disabled:opacity-0">
+            <ChevronLeft size={17} />
+          </button>
+          <button onClick={() => stepPage(1)} disabled={atEnd} data-tip="下一页" aria-label="下一页"
+            className="kb-pop absolute right-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/90 text-[var(--text-secondary)] opacity-60 shadow transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100 disabled:opacity-0">
+            <ChevronRight size={17} />
+          </button>
+        </>
+      )}
+      {!viewerReady && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
+          <Loader2 size={16} className="animate-spin text-[var(--accent)]" />正在准备阅读器…
+        </div>
+      )}
+    </>
   )
 
   if (error) {
@@ -1480,55 +1912,103 @@ export function PdfReaderView({ rootId, relPath, name, backLabel, onBack, chrome
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-[var(--text-secondary)]">
         <Loader2 size={26} className="animate-spin text-[var(--accent)]" />
-        <span className="text-[12.5px]">正在加载 {name}…（懒加载模式）</span>
+        <span className="text-[12.5px]">正在加载 {displayName}…（懒加载模式）</span>
       </div>
     )
   }
 
   return (
     <div ref={rootRef} data-kb-pdf-root="" data-reader-surface data-sel-float-ignore className={`kb-pdf-scope kb-reader-desk relative flex h-full min-h-0 flex-col bg-[var(--bg-tertiary)] ${immersive ? 'kb-pdf-scope-immersive' : ''}`}>
-      {toolbar}
-      {effectiveScan !== 'full' && (
+      {!isReaderWindow && toolbar}
+      {!isReaderWindow && effectiveScan !== 'full' && (
         <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] kb-chrome-flat px-3 py-1 text-[11px] text-[var(--text-tertiary)]" data-wb="scanHint">
           {effectiveScan === 'no'
             ? '本册为扫描版（页面是图片），划选 / 摘录不可用'
             : `本册部分页为扫描件（无文字层），这些页划选 / 摘录不可用${scanPages ? `（共 ${scanPages.filter(Boolean).length} 页）` : ''}`}
         </div>
       )}
-      <div className="flex min-h-0 flex-1 items-stretch" style={eyeCare ? { filter: 'sepia(0.32) brightness(0.97) saturate(0.92)' } : undefined}>
-        {sidePanel}
-        {/* 官方 viewer 的硬要求（PDFViewer 构造时校验）：
-            · container 必须是 **绝对定位** 的 DIV；
-            · viewer 必须存在且是 DIV（= container.firstElementChild）。
-            页面与文本层全部由官方 PDFPageView 生成（.page[data-page-number] > .canvasWrapper/.textLayer）。 */}
-        <div className="relative min-h-0 flex-1">
-          <div ref={containerRef} onPointerDown={startPan} className="kb-pdf-scroll absolute inset-0 overflow-auto">
-            <div ref={viewerElRef} className="pdfViewer" />
-          </div>
-          {/* 页边悬浮箭头（翻页模式；沉浸时隐藏） */}
-          {!immersive && viewMode !== 'scroll' && (
-            <>
-              <button onClick={() => stepPage(-1)} disabled={pageNum <= 1} data-tip="上一页" aria-label="上一页"
-                className="kb-pop absolute left-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/90 text-[var(--text-secondary)] opacity-60 shadow transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100 disabled:opacity-0">
-                <ChevronLeft size={17} />
-              </button>
-              <button onClick={() => stepPage(1)} disabled={viewMode === 'single' && pageNum >= numPages} data-tip="下一页" aria-label="下一页"
-                className="kb-pop absolute right-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/90 text-[var(--text-secondary)] opacity-60 shadow transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100 disabled:opacity-0">
-                <ChevronRight size={17} />
-              </button>
-            </>
-          )}
-          {!viewerReady && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
-              <Loader2 size={16} className="animate-spin text-[var(--accent)]" />正在准备阅读器…
+      {isReaderWindow ? (
+        /* 侧栏几何（方案 §5.8 / §13.1 / 与 MD、EPUB 同一口径）：
+           正文区宽度恒定 = 100% − w，位置 left = w/2；展开时整体 translateX(w/2)，
+           缩略图栏绝对定位在左、translateX(-100%) 滑出。w 由 useResizableSidebar 管理
+           （默认 152、拖拽 120–280、Ctrl+B 开合）；折叠/拖动都只改 transform 或宽度，
+           PDF 的 fitWidth 重排在 pointerup 的 onCommit 里做一次。 */
+        <>
+          {readerProgressLine}
+          <div className="relative min-h-0 flex-1 overflow-hidden" style={eyeCare ? { filter: 'sepia(0.32) brightness(0.97) saturate(0.92)' } : undefined}>
+            <aside
+              data-wb="pdfThumbRail"
+              aria-hidden={!railOpen}
+              inert={!railOpen}
+              className={`absolute inset-y-0 left-0 z-20 bg-[var(--bg-secondary)] ${railOpen ? '' : 'pointer-events-none'} ${railResizing ? 'select-none' : ''}`}
+              style={{
+                width: railW,
+                // translateX + translateZ(0)：等价 translate3d 的合成器层提升（aside 无契约字符串约束）
+                transform: railOpen ? 'translateX(0) translateZ(0)' : 'translateX(-100%) translateZ(0)',
+                backfaceVisibility: 'hidden',
+                willChange: railWillChange,
+                // 只做 layout containment（**不是 paint**）：拖拽手柄用 -right-[5px] 探出栏外，
+                // paint containment 会把那 5px 裁掉、手柄点不到。布局隔离已足够避免收放时波及正文。
+                contain: 'layout',
+                transition: railTransition,
+              }}
+            >
+              <PdfThumbnails pdf={pdfDoc} numPages={numPages} current={pageNum} onSelect={goPage} paused={!railOpen} width={railW} scrolling={thumbScrolling} animating={railAnimating} />
+              {/* 拖拽手柄：aside 右缘 5px；关闭时不渲染（Ctrl+B / 栏头按钮仍可打开） */}
+              {railOpen && (
+                <div
+                  {...railResizerProps}
+                  data-wb="pdfRailResizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整缩略图栏宽度"
+                  aria-valuemin={120}
+                  aria-valuemax={280}
+                  aria-valuenow={railW}
+                  className="absolute inset-y-0 -right-[5px] z-30 w-[5px] cursor-col-resize touch-none hover:bg-[var(--accent)]/20"
+                />
+              )}
+            </aside>
+            <div
+              data-wb="pdfContent"
+              className="absolute inset-y-0 overflow-hidden"
+              style={{
+                left: railW / 2,
+                width: `calc(100% - ${railW}px)`,
+                // translateX + translateZ(0)：等价 translate3d 的合成器层提升
+                //（`translate3d` 会丢正文几何契约里约定的 `translateX(w/2)` 形状）
+                transform: railOpen ? `translateX(${railW / 2}px) translateZ(0)` : 'translateX(0) translateZ(0)',
+                backfaceVisibility: 'hidden',
+                willChange: railWillChange,
+                // 正文层是动画的另一半：layout + paint 隔离（没有探出边界的子元素，
+                // 手柄在 aside 上，不在这里）。滚动宿主本身就 overflow:auto，paint 裁剪语义一致。
+                contain: 'layout paint',
+                transition: railTransition,
+              }}
+            >
+              <div className="relative h-full">
+                {viewerBody}
+                {readerChrome}
+              </div>
             </div>
-          )}
+          </div>
+        </>
+      ) : (
+        <div className="flex min-h-0 flex-1 items-stretch" style={eyeCare ? { filter: 'sepia(0.32) brightness(0.97) saturate(0.92)' } : undefined}>
+          {sidePanel}
+          {/* 官方 viewer 的硬要求（PDFViewer 构造时校验）：
+              · container 必须是 **绝对定位** 的 DIV；
+              · viewer 必须存在且是 DIV（= container.firstElementChild）。
+              页面与文本层全部由官方 PDFPageView 生成（.page[data-page-number] > .canvasWrapper/.textLayer）。 */}
+          <div className="relative min-h-0 flex-1">
+            {viewerBody}
+          </div>
         </div>
-      </div>
-      {immersive && <button onClick={toggleImmersive} data-tip="退出沉浸" aria-label="退出沉浸" data-keys="Esc"
+      )}
+      {!isReaderWindow && immersive && <button onClick={toggleImmersive} data-tip="退出沉浸" aria-label="退出沉浸" data-keys="Esc"
         className="fixed top-3 right-3 z-50 flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)]/90 text-[var(--text-secondary)] shadow hover:text-[var(--text-primary)]"><X size={14} /></button>}
-      {floatingBar}
-      <TextSelectionBar rect={selInfo?.rect ?? null} translate={translate} onCopy={doCopySel} onTranslate={() => void doTranslateSel()} onAsk={doAsk} onClose={closeSelBar} onCreateExcerpt={selInfo && rootId ? onCreateExcerpt : undefined} />
+      {!isReaderWindow && floatingBar}
+      {selectionEnabled && <TextSelectionBar rect={selInfo?.rect ?? null} translate={translate} onCopy={doCopySel} onTranslate={() => void doTranslateSel()} onAsk={doAsk} onClose={closeSelBar} onCreateExcerpt={excerptsEnabled && selInfo ? onCreateExcerpt : undefined} />}
     </div>
   )
 }

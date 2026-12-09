@@ -53,6 +53,8 @@ export interface LiveMarkdownPaneProps {
   onCursorOffset?: (offset: number) => void
   /** 首次挂载要落的光标位置（切档记忆；`undefined` = 不动，落在文首） */
   initialCursorOffset?: number
+  /** 外部单文件阅读器：没有仓库 `[[` 索引 —— 不装 wiki autocompletion（其余编辑能力不变） */
+  external?: boolean
 }
 
 /** 右键菜单需要的最小上下文（宿主把它转成 NoteContextMenu 的 props） */
@@ -982,7 +984,7 @@ function applyTextDiff(view: EditorView, next: string): void {
 
 /** 立即把外部文本落进模型（组合输入期间由调用方延后） */
 export const LiveMarkdownPane = forwardRef<NoteEngineHandle, LiveMarkdownPaneProps>(function LiveMarkdownPane(
-  { content, onChange, onPasteImage, onDropImage, onContextMenu, onCursorOffset, initialCursorOffset }, ref,
+  { content, onChange, onPasteImage, onDropImage, onContextMenu, onCursorOffset, initialCursorOffset, external = false }, ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -1012,7 +1014,8 @@ export const LiveMarkdownPane = forwardRef<NoteEngineHandle, LiveMarkdownPanePro
       EditorState.allowMultipleSelections.of(true),
       EditorView.lineWrapping,
       markdown({ base: markdownLanguage, addKeymap: true }),
-      autocompletion({ override: [wikiCompletionSource as never], activateOnTyping: true, closeOnBlur: true }),
+      // 外部单文件阅读器没有仓库索引：不挂 wiki autocompletion（避免向 Vault 发起候选查询）
+      ...(external ? [] : [autocompletion({ override: [wikiCompletionSource as never], activateOnTyping: true, closeOnBlur: true })]),
       // 查找（Ctrl+F / Ctrl+G 下一个 / Esc 关闭）+ 选中词自动高亮 —— 与源码档 Monaco 的 find widget 对齐
       search({ top: true }),
       highlightSelectionMatches(),
@@ -1076,7 +1079,7 @@ export const LiveMarkdownPane = forwardRef<NoteEngineHandle, LiveMarkdownPanePro
         if (u.selectionSet || u.docChanged) cursorRef.current?.(u.state.selection.main.head)
       }),
     ]
-  }, [])
+  }, [external])
 
   useEffect(() => {
     const host = hostRef.current

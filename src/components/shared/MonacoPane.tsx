@@ -74,6 +74,9 @@ interface Props {
   onContextMenu?: (e: MouseEvent) => void
   /** 首次挂载要落的光标位置（切档记忆；`undefined` = 不动） */
   initialCursorOffset?: number
+  /** 外部单文件阅读器：跳过仓库专属能力（`[[` 补全 / 内联建议 provider）。
+   *  默认 false = 现有知识库 / 编辑器调用行为完全不变。 */
+  external?: boolean
 }
 
 /**
@@ -114,7 +117,7 @@ const DIM_PREFIX: Record<DimCls, string> = {
 
 /** 编辑器「大纲」导航句柄透传 */
 export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPane(
-  { doc, onChange, dimEnabled = true, layoutKey = 0, zen = false, typewriter = false, zenPaper = true, fontSize, editorOptions, onPasteImage, onDropImage, inlineSuggestEnabled = true, inlineSuggestAuto = true, onInlineSuggestBusy, onInlineSuggestPaused, onCursorOffset, onContextMenu, initialCursorOffset },
+  { doc, onChange, dimEnabled = true, layoutKey = 0, zen = false, typewriter = false, zenPaper = true, fontSize, editorOptions, onPasteImage, onDropImage, inlineSuggestEnabled = true, inlineSuggestAuto = true, onInlineSuggestBusy, onInlineSuggestPaused, onCursorOffset, onContextMenu, initialCursorOffset, external = false },
   ref,
 ) {
   const hostRef = useRef<MonacoPaneHandle | null>(null)
@@ -158,7 +161,7 @@ export const MonacoPane = forwardRef<MonacoPaneHandle, Props>(function MonacoPan
       </div>
     )
   }
-  return <MonacoHost ref={hostRef} doc={doc} onChange={onChange} dimEnabled={dimEnabled} layoutKey={layoutKey} zen={zen} typewriter={typewriter} zenPaper={zenPaper} fontSize={fontSize} editorOptions={editorOptions} onPasteImage={onPasteImage} onDropImage={onDropImage} inlineSuggestEnabled={inlineSuggestEnabled} inlineSuggestAuto={inlineSuggestAuto} onInlineSuggestBusy={onInlineSuggestBusy} onInlineSuggestPaused={onInlineSuggestPaused} onCursorOffset={onCursorOffset} onContextMenu={onContextMenu} initialCursorOffset={initialCursorOffset} />
+  return <MonacoHost ref={hostRef} doc={doc} onChange={onChange} dimEnabled={dimEnabled} layoutKey={layoutKey} zen={zen} typewriter={typewriter} zenPaper={zenPaper} fontSize={fontSize} editorOptions={editorOptions} onPasteImage={onPasteImage} onDropImage={onDropImage} inlineSuggestEnabled={inlineSuggestEnabled} inlineSuggestAuto={inlineSuggestAuto} onInlineSuggestBusy={onInlineSuggestBusy} onInlineSuggestPaused={onInlineSuggestPaused} onCursorOffset={onCursorOffset} onContextMenu={onContextMenu} initialCursorOffset={initialCursorOffset} external={external} />
 })
 
 /** model → relPath（内联建议的 relPath 参数取真实 relPath，不受命名空间 modelPath 影响） */
@@ -213,8 +216,8 @@ function applyTextDiff(ed: Monaco.editor.IStandaloneCodeEditor, next: string): v
 }
 
 /** 有效文档的 Monaco 宿主；hooks 集中在子组件，doc 为 null 时父组件卸载它（满足 hooks 规则） */
-const MonacoHost = forwardRef<MonacoPaneHandle, { doc: PaneDoc; onChange: Props['onChange']; dimEnabled: boolean; layoutKey: number; zen: boolean; typewriter: boolean; zenPaper: boolean; fontSize?: number; editorOptions?: Props['editorOptions']; onPasteImage?: Props['onPasteImage']; onDropImage?: Props['onDropImage']; inlineSuggestEnabled: boolean; inlineSuggestAuto: boolean; onInlineSuggestBusy?: Props['onInlineSuggestBusy']; onInlineSuggestPaused?: Props['onInlineSuggestPaused']; onCursorOffset?: Props['onCursorOffset']; onContextMenu?: Props['onContextMenu']; initialCursorOffset?: Props['initialCursorOffset'] }>(
-  function MonacoHost({ doc, onChange, dimEnabled, layoutKey, zen, typewriter, zenPaper = true, fontSize, editorOptions, onPasteImage, onDropImage, inlineSuggestEnabled = true, inlineSuggestAuto = true, onInlineSuggestBusy, onInlineSuggestPaused, onCursorOffset, onContextMenu, initialCursorOffset }, ref) {
+const MonacoHost = forwardRef<MonacoPaneHandle, { doc: PaneDoc; onChange: Props['onChange']; dimEnabled: boolean; layoutKey: number; zen: boolean; typewriter: boolean; zenPaper: boolean; fontSize?: number; editorOptions?: Props['editorOptions']; onPasteImage?: Props['onPasteImage']; onDropImage?: Props['onDropImage']; inlineSuggestEnabled: boolean; inlineSuggestAuto: boolean; onInlineSuggestBusy?: Props['onInlineSuggestBusy']; onInlineSuggestPaused?: Props['onInlineSuggestPaused']; onCursorOffset?: Props['onCursorOffset']; onContextMenu?: Props['onContextMenu']; initialCursorOffset?: Props['initialCursorOffset']; external: boolean }>(
+  function MonacoHost({ doc, onChange, dimEnabled, layoutKey, zen, typewriter, zenPaper = true, fontSize, editorOptions, onPasteImage, onDropImage, inlineSuggestEnabled = true, inlineSuggestAuto = true, onInlineSuggestBusy, onInlineSuggestPaused, onCursorOffset, onContextMenu, initialCursorOffset, external }, ref) {
     const dimEnabledRef = useRef(dimEnabled)
     dimEnabledRef.current = dimEnabled
     /** P3 粘贴/拖拽拦截回调透传（监听器只挂一次，不随 prop 变化重挂） */
@@ -540,11 +543,12 @@ const MonacoHost = forwardRef<MonacoPaneHandle, { doc: PaneDoc; onChange: Props[
       // ---- [[ 双链自动补全（数据源：仓库知识页索引，经缓存）----
       // Monaco language 级 provider 注册一次即可（编辑器实例单例）；重复调用会叠加，
       // 因此模块级 guard 只注册一次（schema 全局共享）。
-      installWikiCompletion(monaco)
+      // 外部单文件阅读器没有仓库索引 → 不注册（铁律：渲染层不接触 Vault 数据）。
+      if (!external) installWikiCompletion(monaco)
 
       // ---- B4 内联建议（AI 续写 ghost text）----
       // provider 注册一次（language 级，同 installWikiCompletion）；触发入口按编辑器实例装配。
-      installInlineCompletion(monaco)
+      if (!external) installInlineCompletion(monaco)
       // 触发入口：Alt+A / 顶栏 ✨ 钮 / 自动通道 → 走 Monaco 内建命令 editor.action.inlineSuggest.trigger。
       // 该命令的 precondition 只有 EditorContextKeys.writable（已核实产物 monaco-lFGDj3sW.js
       // 的 TriggerInlineSuggestionAction），不要求 inlineSuggestionVisible → 手动触发可行。
@@ -578,6 +582,8 @@ const MonacoHost = forwardRef<MonacoPaneHandle, { doc: PaneDoc; onChange: Props[
       // 每敲一键都算一次「该续写」，会把成本闸整个绕过（provider 侧仍会挡掉它）。
       let autoTimer: ReturnType<typeof setTimeout> | null = null
       const scheduleAuto = (): void => {
+        // 总闸关闭 / 自动档关闭 / 外部单文件阅读器：不排 timer（连冷却记账都不该跑）
+        if (external || !inlineOnRef.current || !inlineAutoMode) return
         if (autoTimer) clearTimeout(autoTimer)
         autoTimer = setTimeout(() => {
           autoTimer = null
@@ -721,7 +727,7 @@ const MonacoHost = forwardRef<MonacoPaneHandle, { doc: PaneDoc; onChange: Props[
         collection.clear()
         cancelAnimationFrame(smoothRafRef.current)
       })
-    }, [applyZenPadding, smoothCenterLine, doc.relPath])
+    }, [applyZenPadding, smoothCenterLine, doc.relPath, external])
 
     // dimEnabled/zen 开关：即时清空或重算（无需等下一次击键/光标移动）。
     // zen 退出必须重算，否则禅淡化装饰残留（markdownDim 常开时 dimEnabled 不变，不重跑）

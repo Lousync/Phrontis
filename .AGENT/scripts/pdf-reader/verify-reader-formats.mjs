@@ -416,10 +416,10 @@ console.log('\n--- ⑭ 大书体积分档 + 读取链路 ---')
   check('★ 渲染侧不再自带体积阈值（128/384 的 MB 写法只许出现在 bookSizeGate）',
     !/\b(128|384)\s*\*\s*1024\s*\*\s*1024\b/.test(reader), '见 EpubReaderView 的 MAX_BOOK_BYTES 前身')
   check('★ 闸门在整本读入**之前**（先读 1 字节拿 size 再决定）',
-    /workspaceReadRangeBytes\([^)]*,\s*0,\s*1\s*\)/.test(reader))
+    /sourceReadRangeBytes\([^)]*,\s*0,\s*1\s*\)/.test(reader))
   check('★ 确认框走应用级 showGlobalConfirm（禁原生 confirm）', /showGlobalConfirm\(/.test(reader) && !/\bwindow\.confirm\(/.test(reader))
   // 读取链路：字节通道 + 预分配就地写入
-  check('★ 整本读入走字节通道（不再 base64）', /workspaceReadRangeBytes\(/.test(reader))
+  check('★ 整本读入走字节通道（不再 base64）', /sourceReadRangeBytes\(/.test(reader))
   check('★ 渲染侧不再 base64 解码（atob / b64ToU8 已删）', !/\batob\(/.test(reader) && !/b64ToU8/.test(reader))
   check('★ 预分配就地写入（new Uint8Array(total) + set）',
     /new Uint8Array\(total\)/.test(reader) && /\.set\(/.test(reader))
@@ -449,7 +449,10 @@ console.log('\n--- ⑭ 大书体积分档 + 读取链路 ---')
     /WorkspaceRangeBytesResult/.test(types) && /bytes:\s*Uint8Array/.test(types))
   // PDF 侧刻意不动：它读的是页片段（几 MB），base64 通道够用，改它是无收益的扩散
   const pdf = stripComments(read('src/components/shared/pdf/PdfReaderView.tsx'))
-  check('PDF 侧仍用 base64 通道（本批刻意不动它）', /workspaceReadRange\(/.test(pdf) && !/workspaceReadRangeBytes\(/.test(pdf))
+  check('PDF 侧仍用 base64 通道（本批刻意不动它）', /sourceReadRange\(/.test(pdf) && !/sourceReadRangeBytes\(/.test(pdf))
+  const adapter = stripComments(read('src/reader/readerSource.ts'))
+  check('★ 适配层 vault 字节通道仍走 workspaceReadRangeBytes', /workspaceReadRangeBytes\(/.test(adapter))
+  check('★ 适配层 vault base64 通道仍走 workspaceReadRange', /workspaceReadRange\(/.test(adapter))
 }
 
 // ===== ⑮ B-24：PDFViewer 内部 ResizeObserver 的捕获与断开（2026-09-23）=====
@@ -564,7 +567,7 @@ console.log('\n--- ⑭ 大书体积分档 + 读取链路 ---')
     check(`承接：${engine} 阅读器在卸载时摘监听`,
       /removeEventListener\(KB_BOOKMARK_DELETE/.test(src))
     // 只处理「给我的书」的删除请求（App 侧所有阅读器同屏共存时不得串书）
-    check(`承接：${engine} 阅读器按 relPath 过滤（不串书）`, /d\.relPath !== relPath/.test(body))
+    check(`承接：${engine} 阅读器按 relPath 过滤（不串书）`, /d\.relPath !== (?:relPath|vaultRelPath)/.test(body))
     // ★ 核心：过滤的是**内存权威数组**，不是磁盘读回的值
     const memArr = engine === 'pdf' ? /bookmarks\.filter\(/ : /bkmRef\.current\.filter\(/
     check(`承接：${engine} 阅读器用内存权威数组过滤（不是重新读盘）`, memArr.test(body))

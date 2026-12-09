@@ -94,6 +94,7 @@ import { initModalDimSync } from './lib/mainDimSync'
 import { AssistantPanel } from './components/shared/AssistantPanel'
 import { AiChatTab } from './components/shared/AssistantPanel/ChatBody'
 import { DayPanelWindowApp } from './daypanel/DayPanelWindowApp'
+import { ReaderWindowApp } from './reader/ReaderWindowApp'
 import { RootErrorBoundary } from './components/shared/RootErrorBoundary'
 import { WindowResizeHandles } from './components/shared/WindowResizeHandles'
 // 仅类型引用,编译期擦除,不会把 devtools 模块带进正式版 bundle
@@ -114,6 +115,11 @@ export default function App() {
   // 日程与打卡小窗：独立 BrowserWindow 加载 #/day-panel（argv 由主进程注入），渲染独立面板
   if (window.api.isDayPanel) {
     return <DayPanelWindowApp />
+  }
+  // 单文件阅读器窗口：系统「打开方式」创建的独立 BrowserWindow。
+  // 必须在 Vault 逻辑与全部 hooks 之前早退——阅读器窗口没有当前仓库，也不该挂主窗口的任何数据订阅。
+  if (window.api.isReaderWindow) {
+    return <ReaderWindowApp />
   }
   // 2026-09-17 第三轮反馈：允许全部标签关闭（拍板③）→ activeTab 可为 null = 空态（无激活模块）。
   // 初始 null = settings 恢复前的空窗（占位改 null 而非 'blog'：'blog' 会被 openTabs 登记

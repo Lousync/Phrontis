@@ -1,6 +1,6 @@
 {
   "name": "knowbase",
-  "version": "3.65.0",
+  "version": "3.66.0",
   "description": "Phrontis — 本地优先的学习生活操作系统（知识库 / 日程 / 打卡 / AI 教学，数据 100% 本地）",
   "author": {
     "name": "Lousync",
@@ -116,6 +116,36 @@
     "directories": {
       "output": "packs"
     },
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown"],
+        "name": "PhrontisMarkdown",
+        "description": "Markdown 文档",
+        "role": "Editor",
+        "icon": "build/icon.ico"
+      },
+      {
+        "ext": "txt",
+        "name": "PhrontisText",
+        "description": "文本文件",
+        "role": "Editor",
+        "icon": "build/icon.ico"
+      },
+      {
+        "ext": "pdf",
+        "name": "PhrontisPDF",
+        "description": "PDF 文档",
+        "role": "Viewer",
+        "icon": "build/icon.ico"
+      },
+      {
+        "ext": ["epub", "fb2", "fbz", "cbz"],
+        "name": "PhrontisEbook",
+        "description": "电子书",
+        "role": "Viewer",
+        "icon": "build/icon.ico"
+      }
+    ],
     "files": [
       "out/**/*",
       "!node_modules/pdfjs-dist/build/**",

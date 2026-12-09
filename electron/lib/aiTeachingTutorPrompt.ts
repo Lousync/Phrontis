@@ -14,7 +14,7 @@ export type TutorTurnMode = 'chat' | 'read' | 'solve' | 'ask'
 /** 渲染层随请求带的当前资料（主进程会再截一次 3000 字，双保险） */
 export interface TutorReadingContext {
   relPath: string
-  kind: 'pdf' | 'epub' | 'txt' | 'md'
+  kind: 'pdf' | 'epub' | 'txt' | 'md' | 'fb2' | 'fbz' | 'cbz'
   /** PDF 页码（1-based） */
   page?: number
   /** 章节 / 小节名 */

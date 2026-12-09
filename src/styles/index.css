@@ -376,6 +376,28 @@ body {
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(128, 128, 128, 0.5); }
 ::-webkit-scrollbar-corner { background: transparent; }
 
+/* ===== 单文件阅读器 · MD 即时渲染档：滚动条贴窗口右边（v3.65.0 方案 §14.3）=====
+   为什么动 .cm-content 而不是容器：滚动条属于 .cm-scroller，容器必须保持整窗宽，
+   滚动条才会停在窗口右缘；正文列用「左右内边距 + translate」维持原有几何：
+     · 收起：padding = 侧栏宽/2 → 正文列居中；
+     · 展开：再 translateX(侧栏宽/2) → 起点贴侧栏、右缘贴窗口。
+   收放只动 transform（220ms，与侧栏同一曲线）；拖拽调宽时由 [data-md-resizing='1']
+   关掉过渡，避免跟手延迟。★ 选择器只在阅读器窗口命中（data-wb=readerMarkdown），
+   知识库 / AI 教学的编辑器不受影响。 */
+[data-wb='readerMarkdown'] .cm-scroller { overflow-x: hidden !important; }
+/* 折叠 chevron 槽在 CM6 里是独立 sticky 元素，不跟 .cm-content 的 translate 走；
+   阅读器窗口不需要写作态的折叠手柄，隐藏后正文列才能精确按 padding 居中 / 贴右。 */
+[data-wb='readerMarkdown'] .cm-gutters { display: none !important; }
+[data-wb='readerMarkdown'] .cm-content {
+  padding-left: var(--kb-reader-md-gutter, 0px) !important;
+  padding-right: var(--kb-reader-md-gutter, 0px) !important;
+  transform: translate3d(var(--kb-reader-md-shift, 0px), 0, 0);
+  transition: transform 220ms var(--ease-kb);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+[data-wb='readerMain'][data-md-resizing='1'] [data-wb='readerMarkdown'] .cm-content { transition: none; }
+
 /* ===== 选中文本 ===== */
 ::selection { background-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 

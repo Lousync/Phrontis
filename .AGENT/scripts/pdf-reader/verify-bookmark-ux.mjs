@@ -49,7 +49,7 @@ check('★ 派发点在 toggleBookmark 内', tb.includes('KB_BOOKMARK_SECTION_SH
 check('★ 派发受 !has 守卫（移除时不切区）', /if\s*\(\s*!has\s*\)\s*window\.dispatchEvent\(new CustomEvent\(KB_BOOKMARK_SECTION_SHOW/.test(tb))
 check('派发带 relPath（供面板过滤「是不是给我的书」）', /KB_BOOKMARK_SECTION_SHOW[^)]*detail:\s*\{\s*relPath/.test(tb))
 // 依赖数组要带 relPath（否则闭包捕获旧的）
-check('toggleBookmark deps 含 relPath', /\}, \[bookmarks, scheduleProgress, relPath\]\)/.test(view))
+check('toggleBookmark deps 含 relPath', /\}, \[[^\]]*(?:relPath|vaultRelPath)[^\]]*\]\)/.test(view))
 
 // ===== ③ 监听侧：面板切到 bookmarks 区 + relPath 过滤 =====
 console.log('\n--- ③ PdfRailPanel：监听并切到书签区 ---')

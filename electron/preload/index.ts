@@ -8,6 +8,12 @@ const fillTheme = isFillPopup
 /** 日程与打卡小窗：主进程创建面板窗口时通过 additionalArguments 注入 */
 const isDayPanel = process.argv.includes('--day-panel-window')
 
+// 单文件阅读器（v3.66.0）：窗口标记 + 会话 id 由主进程 additionalArguments 注入。
+// sessionId 只存在于 preload 闭包，渲染层拿不到其它窗口的会话（也不传 sessionId 参数）。
+const isReaderWindow = process.argv.includes('--reader-window')
+const readerSessionArg = process.argv.find(a => a.startsWith('--reader-session='))
+const readerSessionId = readerSessionArg ? readerSessionArg.slice('--reader-session='.length) : ''
+
 // ── `kb:data-changed` 单点扇出（B-20，2026-09-22）──────────────────────────────
 // 改前：`onDataChanged` 每调一次就 `ipcRenderer.on(...)` 一次 ⇒ **订阅者数 = 同屏挂载的
 // useDataChanged 组件数**。全仓 38 个调用点（工作台左右栏 / 各 widget / 阅读器 / 书架 / 知识库面板…），
@@ -790,6 +796,33 @@ const api = {
   // fill popup
   isFillPopup,
   isDayPanel,
+  // ===== 单文件阅读器（v3.66.0）=====
+  // 只在阅读器窗口有 sessionId；主窗口为空串，调用会被主进程 owner 校验拒绝。
+  isReaderWindow,
+  readerSessionId,
+  readerGetMeta: () => ipcRenderer.invoke('reader:getMeta', readerSessionId),
+  readerRead: () => ipcRenderer.invoke('reader:read', readerSessionId),
+  readerWrite: (content: string, expectedMtimeMs?: number) => ipcRenderer.invoke('reader:write', readerSessionId, content, expectedMtimeMs),
+  readerReadRange: (offset: number, length: number) => ipcRenderer.invoke('reader:readRange', readerSessionId, offset, length),
+  readerReadRangeBytes: (offset: number, length: number) => ipcRenderer.invoke('reader:readRangeBytes', readerSessionId, offset, length),
+  readerListSiblings: () => ipcRenderer.invoke('reader:listSiblings', readerSessionId),
+  readerSwitchTo: (siblingId: string) => ipcRenderer.invoke('reader:switchTo', readerSessionId, siblingId),
+  // ★ 命名冲突：vault 书架已有 readerStateGet/Patch(rootId, relPath)；外部会话进度改用
+  //   readerExternalState*（底层 IPC 通道仍是 reader:stateGet / reader:statePatch）。
+  readerExternalStateGet: () => ipcRenderer.invoke('reader:stateGet', readerSessionId),
+  readerExternalStatePatch: (patch: unknown, expectedUpdatedAt?: string) => ipcRenderer.invoke('reader:statePatch', readerSessionId, patch, expectedUpdatedAt),
+  readerShowInFolder: () => ipcRenderer.invoke('reader:showInFolder', readerSessionId),
+  readerCloseNow: () => ipcRenderer.invoke('reader:closeNow', readerSessionId),
+  onReaderCloseRequested: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on('reader:close-requested', handler)
+    return () => { ipcRenderer.removeListener('reader:close-requested', handler) }
+  },
+  onReaderExternalChange: (cb: (p: { mtimeMs: number; size: number; missing?: boolean }) => void) => {
+    const handler = (_e: unknown, p: { mtimeMs: number; size: number; missing?: boolean }) => cb(p)
+    ipcRenderer.on('reader:external-change', handler)
+    return () => { ipcRenderer.removeListener('reader:external-change', handler) }
+  },
   // 日程与打卡侧边栏（内嵌面板 + 可脱离独立漂浮窗口）
   // - 内嵌→脱离：创建独立窗口（与主窗口共用 #/day-panel 路由）
   dayPanelPopout: () => ipcRenderer.invoke('daypanel:popout') as Promise<boolean>,

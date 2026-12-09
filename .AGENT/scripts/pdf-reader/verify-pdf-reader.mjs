@@ -45,6 +45,13 @@ check('patch：非对象拒绝', S.sanitizeBookPatch('scroll') === null)
 check('patch：lastPage=0 拒绝', S.sanitizeBookPatch({ lastPage: 0 }) === null)
 check('patch：lastPage=1.5 拒绝', S.sanitizeBookPatch({ lastPage: 1.5 }) === null)
 check('patch：mode 越界拒绝', S.sanitizeBookPatch({ mode: 'vertical' }) === null)
+// v3.66.0 §13.2：三模式 → 六模式。新值必须被 patch / 修补同时接受。
+check('patch：mode 接受 vduo', (() => { const r = S.sanitizeBookPatch({ mode: 'vduo' }); return !!r && r.mode === 'vduo' })())
+check('patch：mode 接受 hscroll / hduo / single', ['hscroll', 'hduo', 'single'].every((m) => {
+  const r = S.sanitizeBookPatch({ mode: m })
+  return !!r && r.mode === m
+}))
+check('PDF_MODES：六值齐全且顺序稳定', JSON.stringify([...S.PDF_MODES]) === JSON.stringify(['scroll', 'hscroll', 'vduo', 'hduo', 'single', 'duo']))
 check('patch：scrollRatio>1 拒绝', S.sanitizeBookPatch({ scrollRatio: 1.2 }) === null)
 check('patch：zoom 越界拒绝', S.sanitizeBookPatch({ zoom: 9 }) === null)
 check('patch：eyeCare 非布尔拒绝', S.sanitizeBookPatch({ eyeCare: 'yes' }) === null)
@@ -62,6 +69,7 @@ check('修补：lastPage 保留', coerced.lastPage === 5)
 check('修补：totalPages 缺键补 0（未知）', coerced.totalPages === 0)
 check('修补：updatedAt 透传', coerced.updatedAt === 'NOW')
 check('修补：非对象给全默认', S.coerceBookState(null, 'NOW').mode === 'scroll')
+check('修补：新 mode 原样保留（hduo）', S.coerceBookState({ mode: 'hduo' }, 'NOW').mode === 'hduo')
 check('默认态：竖滚 + 适宽 + 无书签', (() => { const d = S.defaultBookState('NOW'); return d.mode === 'scroll' && d.zoom === 1 && d.bookmarks.length === 0 && d.totalPages === 0 })())
 
 // ===== ② 负向断言：pdfReader.json 唯一写方 =====

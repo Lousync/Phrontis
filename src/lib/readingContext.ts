@@ -19,7 +19,7 @@
 /** 单份阅读上下文（与 `src/types/index.ts` 的同构声明保持一致，**不互相 import**） */
 export interface ReadingContext {
   relPath: string
-  kind: 'pdf' | 'epub' | 'txt' | 'md'
+  kind: 'pdf' | 'epub' | 'txt' | 'md' | 'fb2' | 'fbz' | 'cbz'
   /** PDF 页码（1-based） */
   page?: number
   /** 章节 / 小节名（EPUB 用；拿不到就不传） */

@@ -1435,7 +1435,7 @@ export type TutorTurnMode = 'chat' | 'read' | 'solve' | 'ask'
 /** AI 教学「对话」模式 · 当前资料（渲染层截到 ≤3000 字后随请求发送；主进程再截一次）。 */
 export interface TutorReadingContext {
   relPath: string
-  kind: 'pdf' | 'epub' | 'txt' | 'md'
+  kind: 'pdf' | 'epub' | 'txt' | 'md' | 'fb2' | 'fbz' | 'cbz'
   /** PDF 页码（1-based） */
   page?: number
   /** 章节 / 小节名 */
@@ -2272,8 +2272,12 @@ export interface WorkspaceRangeBytesResult {
 }
 
 // ===== PDF 阅读体验整包（v3.4.0 第 2 项）=====
-/** 阅读模式：竖滚（默认）/ 单页 / 双页（≥1240px，低于自动降级单页） */
-export type PdfViewMode = 'scroll' | 'single' | 'duo'
+/**
+ * 阅读模式（六种，v3.66.0 §13.2；真源 = phrontis-core/src/kbStore/pdfReaderSchema.ts 的 PdfViewMode）：
+ * 连续滚动系 scroll/hscroll/vduo/hduo，翻页系 single/duo；
+ * 跨页（vduo/hduo/duo）需容器 ≥1240px，低于自动降级（vduo→scroll、hduo→hscroll、duo→single）。
+ */
+export type PdfViewMode = 'scroll' | 'hscroll' | 'vduo' | 'hduo' | 'single' | 'duo'
 /** 单本书的阅读状态（vault `.knowbase/modules/pdfReader.json`，键 {rootId}/{relPath}） */
 export interface PdfBookState {
   /** 冲突检测基准（pdfReader:patch 带 expectedUpdatedAt） */
@@ -2281,7 +2285,7 @@ export interface PdfBookState {
   lastPage: number
   /** 总页数（0 = 未知）：阅读器首次打开时登记，书架侧栏进度条分母 */
   totalPages: number
-  /** 竖滚模式页内滚动比例 0..1 */
+  /** 连续模式（scroll/hscroll/vduo/hduo）当前轴滚动比例 0..1；翻页模式忽略 */
   scrollRatio: number
   mode: PdfViewMode
   zoom: number
@@ -2389,6 +2393,102 @@ export interface ReaderBookState {
   fontScale?: number
   paper?: ReaderPaper
 }
+
+// ===== 单文件阅读器（v3.66.0）=====
+// 契约：渲染层只拿 sessionId / fileKey / 文件名 / 目录名 / 扩展名 / opaque sibling id，
+// 绝对路径只存在于主进程 ReaderSession。主进程侧镜像定义见
+// `electron/lib/readerSession.ts`（类型以本文件为准，主进程 import type 复用）。
+
+/** 单文件阅读器支持的扩展名（不带点；与 electron/lib/readerArgs.ts 的 READER_EXTS 一一对应） */
+export type ReaderExt = 'md' | 'markdown' | 'txt' | 'pdf' | 'epub' | 'fb2' | 'fbz' | 'cbz'
+
+/** 同目录零散文件（只回不透明 id，不回路径） */
+export interface ReaderSibling {
+  id: string
+  name: string
+  ext: ReaderExt
+  mtimeMs: number
+  size: number
+}
+
+/** 阅读会话的文件元信息（每窗口一份；切换文件后整份替换） */
+export interface ReaderFileMeta {
+  sessionId: string
+  /** sha1(realpath).slice(0, 16) —— 外部进度存储键 */
+  fileKey: string
+  name: string
+  dirName: string
+  ext: ReaderExt
+  mtimeMs: number
+  size: number
+  editable: boolean
+  /** 文本超过打开上限（>50MB；PDF/EPUB 恒 false，走 range 通道） */
+  truncated: boolean
+  siblings: ReaderSibling[]
+}
+
+export interface ReaderReadResult {
+  ok: boolean
+  content?: string
+  mtimeMs?: number
+  size?: number
+  editable?: boolean
+  truncated?: boolean
+  error?: string
+}
+
+export interface ReaderWriteResult {
+  ok: boolean
+  mtimeMs?: number
+  size?: number
+  conflict?: boolean
+  missing?: boolean
+  error?: string
+}
+
+export interface ReaderRangeResult {
+  ok: boolean
+  data?: string
+  size?: number
+  error?: string
+}
+
+export interface ReaderRangeBytesResult {
+  ok: boolean
+  bytes?: Uint8Array
+  size?: number
+  error?: string
+}
+
+/** 外部文件进度（userData 全局域，按 fileKey 存；不进仓库） */
+export interface ReaderExternalState {
+  updatedAt: string
+  page?: number
+  zoom?: number
+  /** 竖向连续模式（scroll / vduo）的绝对滚动位置 */
+  scrollTop?: number
+  /** 横向连续模式（hscroll / hduo）的绝对滚动位置 */
+  scrollLeft?: number
+  /** PDF 阅读模式（六种，见 PdfViewMode）；旧记录缺省按 'scroll' 处理 */
+  pdfMode?: PdfViewMode
+  cursorOffset?: number
+  cfi?: string | null
+  fontScale?: number
+}
+
+/** 阅读器窗口 close 被拦截 → 渲染层 flush 后调 readerCloseNow */
+export interface ReaderCloseRequestedPayload {
+  // 预留：第一版无载荷；通道保持无参 send，渲染层按窗口自行取 meta
+  reason?: string
+}
+
+/** 文件监听上报（当前文件被外部程序改动 / 删除） */
+export interface ReaderExternalChangePayload {
+  mtimeMs: number
+  size: number
+  missing?: boolean
+}
+
 
 /** 归一化选区矩形（相对文本层容器的百分比 0..1，zoom 无关；真源 = phrontis-core/src/kbStore/excerptSchema.ts） */
 export interface ExcerptRect {
@@ -2785,6 +2885,28 @@ export interface ElectronAPI {
   setSetting: (key: string, value: unknown) => Promise<void>
   openDirDialog: () => Promise<string | null>
   reloadWindow: () => Promise<void>
+  // ===== 单文件阅读器（v3.66.0）=====
+  /** 当前窗口是否阅读器窗口（preload 从 additionalArguments 读取；主窗口 false） */
+  isReaderWindow: boolean
+  /** 本窗口的阅读会话 id（主窗口为空串）。由 preload 闭包注入，渲染层不传。 */
+  readerSessionId: string
+  readerGetMeta: () => Promise<ReaderFileMeta | null>
+  readerRead: () => Promise<ReaderReadResult>
+  readerWrite: (content: string, expectedMtimeMs?: number) => Promise<ReaderWriteResult>
+  readerReadRange: (offset: number, length: number) => Promise<ReaderRangeResult>
+  readerReadRangeBytes: (offset: number, length: number) => Promise<ReaderRangeBytesResult>
+  readerListSiblings: () => Promise<ReaderSibling[]>
+  readerSwitchTo: (siblingId: string) => Promise<ReaderFileMeta | null>
+  // ★ 命名冲突：书架已有 readerStateGet/Patch(rootId, relPath)；外部会话进度改用 readerExternalState*
+  readerExternalStateGet: () => Promise<ReaderExternalState | null>
+  readerExternalStatePatch: (
+    patch: Partial<Omit<ReaderExternalState, 'updatedAt'>>,
+    expectedUpdatedAt?: string,
+  ) => Promise<{ ok: boolean; state?: ReaderExternalState | null; conflict?: boolean; error?: string }>
+  readerShowInFolder: () => Promise<void>
+  readerCloseNow: () => Promise<void>
+  onReaderCloseRequested: (cb: () => void) => () => void
+  onReaderExternalChange: (cb: (p: ReaderExternalChangePayload) => void) => () => void
   clearAllData: () => Promise<{ success: boolean; error?: string }>
   getEntries: (f: EntryFilter) => Promise<Entry[]>
   getEntryById: (id: string) => Promise<(Entry & { tags: Tag[] }) | null>

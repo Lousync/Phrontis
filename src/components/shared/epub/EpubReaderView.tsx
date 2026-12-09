@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { ArrowLeft, Bookmark, BookmarkPlus, ChevronLeft, ChevronRight, Contrast, Loader2, Maximize2, Minimize2, MousePointerClick, Trash2, Type, X } from 'lucide-react'
+import { ArrowLeft, Bookmark, BookmarkPlus, ChevronLeft, ChevronRight, Contrast, Loader2, Maximize2, Minimize2, Minus, MousePointerClick, PanelLeft, Plus, Trash2, Type, X } from 'lucide-react'
 import { View, makeBook } from '../../../vendor/foliate/view.js'
 import type { FoliateBook, FoliateRelocateDetail } from '../../../vendor/foliate/view.js'
 import { visibleRects, type OverlapRect } from '../excerptOverlap'
-import { excerptCreate, excerptDelete, excerptList, readerStateGet, readerStatePatch, workspaceReadRangeBytes } from '../../../lib/ipc'
+import { excerptCreate, excerptDelete, excerptList } from '../../../lib/ipc'
+import {
+  sourceKey,
+  sourceExt,
+  sourceReadRangeBytes,
+  sourceStateGet,
+  sourceStatePatch,
+  type ReaderSource,
+} from '../../../reader/readerSource'
+import { useResizableSidebar } from '../../../reader/useResizableSidebar'
+import { EpubOutlineList } from './EpubOutline'
 import { showGlobalConfirm } from '../../../lib/globalConfirm'
 import { useDataChanged } from '../../../lib/dataChanged'
 import { useSettings } from '../../../lib/SettingsContext'
@@ -19,14 +29,14 @@ import { KB_BOOKMARK_DELETE, KB_CBZ_THUMBS, KB_CBZ_THUMB_REQ, KB_EPUB_GOTO_CFI, 
 // 真源（扩展名 / kind / MIME 三张表都在那里）。★ 本文件**不得**再出现 MIME 或书籍扩展名字面量：
 // foliate 的 makeBook() 按 File 的 name/type 分派解码器（view.js:13-21，不看魔数），
 // 自拼 MIME 会重演「所有书都叫 xxx.epub」→ 裸 fb2 当场 UnsupportedTypeError、fbz 被当 EPUB 解包炸掉。
-import { bookExtOf, bookKindOf, bookMimeOf } from 'phrontis-core/kbStore/bookFormats'
+import { bookDisplayName, bookExtOf, bookKindOf, bookMimeOf } from 'phrontis-core/kbStore/bookFormats'
 // 书签条数上限：**唯一真源在 schema**（写盘侧会按它整单拒绝），渲染层只读来提前拦并给出提示
 import { MAX_BOOKMARKS } from 'phrontis-core/kbStore/readerStateSchema'
 // 大书体积分档（B-16）：阈值与**用户看到的文案**都在那个零依赖文件里，两边共用同一份（勿在此另写数字）
 import { bookSizeTier, bigBookConfirmText, bigBookDeclinedText, tooBigText } from 'phrontis-core/kbStore/bookSizeGate'
 import { ExcerptCaptureBar } from '../txt/ExcerptCaptureBar'
 import type { SelectionRect } from '../pdf/TextSelectionBar'
-import type { BookBookmark, ExcerptColor, ExcerptItem, ExcerptType, ReaderPaper } from '../../../types'
+import type { BookBookmark, ExcerptColor, ExcerptItem, ExcerptType, ReaderExternalState, ReaderPaper, ReaderStatePatch } from '../../../types'
 
 /**
  * foliate 系阅读器（B 段 · 二期六格式引擎）。
@@ -211,14 +221,12 @@ function lum(r: number, g: number, b: number): number { return 0.2126 * r + 0.71
  * `onProgress(loaded, total)` 每块回调一次，用来喂加载进度（调用方拿它 setState）。
  */
 async function readWholeBook(
-  rootId: string,
-  relPath: string,
+  src: ReaderSource,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<ArrayBuffer> {
-  const first = await workspaceReadRangeBytes(rootId, relPath, 0, READ_CHUNK)
-  if (!first) throw new Error('读取失败')
-  if ('error' in first) throw new Error(first.error || '读取失败')
-  const total = first.size
+  const first = await sourceReadRangeBytes(src, 0, READ_CHUNK)
+  if (!first.ok || !first.bytes) throw new Error(first.error || '读取失败')
+  const total = first.size ?? first.bytes.length
   // ★ 体积闸门不在这里：三档判定（静默 / 确认 / 拒绝）由调用方在读完首块后走 bookSizeGate ——
   //   放这里就没法「先问一句再继续」，因为那时字节已经在内存里了。
   const out = new Uint8Array(total)
@@ -226,9 +234,8 @@ async function readWholeBook(
   let off = first.bytes.length
   onProgress?.(off, total)
   while (off < total) {
-    const r = await workspaceReadRangeBytes(rootId, relPath, off, READ_CHUNK)
-    if (!r) throw new Error('读取失败')
-    if ('error' in r) throw new Error(r.error || '读取失败')
+    const r = await sourceReadRangeBytes(src, off, READ_CHUNK)
+    if (!r.ok || !r.bytes) throw new Error(r.error || '读取失败')
     if (r.bytes.length === 0) break // 文件在读取途中被改短了：就此收手（后续解包会自行报错）
     out.set(r.bytes, off)
     off += r.bytes.length
@@ -238,19 +245,55 @@ async function readWholeBook(
 }
 
 interface Props {
-  rootId: string
-  relPath: string
-  name: string
+  /** 旧调用口径（书架 / AI 教学）：未传 `source` 时按仓库源处理 */
+  rootId?: string
+  relPath?: string
+  name?: string
+  /** 统一阅读源（方案 §6）：vault / external 的差异全部在 readerSource 适配层 */
+  source?: ReaderSource
   /** 工具栏最左的返回入口（书架阅读态用） */
   backLabel?: string
   onBack?: () => void
+  /** 壳风格：default = 现有工具栏；reader-window = 40px 细栏 + 可拖拽大纲（默认 230px）+ 底部进度 */
+  chromeVariant?: 'default' | 'reader-window'
+  /** reader-window 左侧章节大纲（默认开） */
+  showOutline?: boolean
+  /** 摘录是否可用（external 源必须 false，且内部另有 vault 兜底） */
+  showExcerpts?: boolean
 }
 
-export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Props) {
+export function EpubReaderView({
+  rootId,
+  relPath,
+  name,
+  source,
+  backLabel,
+  onBack,
+  chromeVariant = 'default',
+  showOutline = true,
+  showExcerpts = true,
+}: Props) {
+  const src = useMemo<ReaderSource>(
+    () => source ?? { kind: 'vault', rootId: rootId ?? '', relPath: relPath ?? '', name: name ?? '' },
+    [source, rootId, relPath, name],
+  )
+  const srcKey = sourceKey(src)
+  const isExternal = src.kind === 'external'
+  const isReaderWindow = chromeVariant === 'reader-window'
+  const vaultRelPath = src.kind === 'vault' ? src.relPath : ''
+  const displayName = name ?? src.name
+  /** 阅读器细栏显示的书名：external 的 meta.name 带扩展名，去掉阅读格式后缀（仓库调用本来就是 displayName） */
+  const title = bookDisplayName(displayName)
+  /** 格式判据仍走 bookFormats 真源；external 没有 relPath，用 `.<ext>` 喂它（bookExtOf 接受带点裸扩展名） */
+  const formatKey = src.kind === 'external' ? `.${sourceExt(src) ?? ''}` : src.relPath
+  /** 摘录 / 书签只对仓库源开放：external 进度里没有 bookmarks，也没有 excerpt* 身份 */
+  const excerptsEnabled = !isExternal && showExcerpts !== false
+  const bookmarksEnabled = !isExternal
+
   /** 格式三件套（唯一来源 = bookFormats 真源；本组件被引擎选中，故三者理论恒非空，仍按可空处理） */
-  const bookKind = bookKindOf(relPath)
-  const bookExt = bookExtOf(relPath)
-  const bookMime = bookMimeOf(relPath)
+  const bookKind = bookKindOf(formatKey)
+  const bookExt = bookExtOf(formatKey)
+  const bookMime = bookMimeOf(formatKey)
   /** 摘录落库 / 进度广播用的 kind。本组件只在 `bookEngineOf(relPath) === 'foliate'` 时被挂载
    *  （`App.tsx` / 书架按引擎分发），故 `bookKind` 恒非空；`?? 'epub'` 只是类型收窄兜底，
    *  **不是第二个格式判断分支点** —— 不要在这里写任何格式映射。 */
@@ -290,6 +333,17 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
   const [chapter, setChapter] = useState('')
   const [fontScale, setFontScale] = useState(1)
   const [paper, setPaper] = useState<ReaderPaper>('default')
+
+  // ===== reader-window（v3.66.0 单文件阅读器）=====
+  /** 正文列几何的舞台（= 标题栏与工具栏之下的整行）；ResizeObserver 量它的实际宽度（§14.5） */
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const [stageW, setStageW] = useState(() => (typeof window === 'undefined' ? 0 : window.innerWidth))
+  /** 目录树：open 之后从 foliate 取一次（阅读器窗口的左侧大纲直接读它，不走跨窗口广播） */
+  const [toc, setToc] = useState<EpubTocItem[]>([])
+  /** 当前章节 href（relocate 的 tocItem.href；目录高亮用） */
+  const [chapterHref, setChapterHref] = useState('')
+  /** 当前章节内页码（分页渲染器 page/pages；固定版式用 section.current/total） */
+  const [pageInfo, setPageInfo] = useState<{ current: number; total: number } | null>(null)
   /** 缩放档（仅固定版式用；`fixed-layout.js:118-131` 认 'fit-page' / 'fit-width'） */
   const [zoomMode, setZoomMode] = useState<'fit-page' | 'fit-width'>('fit-page')
   const [excerpts, setExcerpts] = useState<ExcerptItem[]>([])
@@ -311,6 +365,8 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
   const [notePop, setNotePop] = useState<{ rect: SelectionRect; excerpt: ExcerptItem } | null>(null)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
+  /** 阅读器窗口根：宿主侧 gutter 点击翻页监听挂在这里（§14.4） */
+  const rootRef = useRef<HTMLDivElement | null>(null)
   /** 边缘翻页提示的宿主侧 overlay（形态由设置决定；用 ref 直接切类，见 paintEdgeHint） */
   const hintLRef = useRef<HTMLDivElement | null>(null)
   const hintRRef = useRef<HTMLDivElement | null>(null)
@@ -453,34 +509,46 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
     updateSetting('edgePageHint', next)
   }, [hintStyle, updateSetting])
 
-  // ===== 写回 readerState（冲突以服务端为基底、本地意图覆盖后重试一次）=====
-  const patchReader = useCallback(async (patch: Parameters<typeof readerStatePatch>[2]) => {
+  // ===== 写回进度（vault → readerState.json；external → readerExternalState）=====
+  /** 统一载荷：vault 用 ReaderStatePatch，external 用 ReaderExternalState 子集 */
+  type ReaderPersistPatch = ReaderStatePatch | Partial<Omit<ReaderExternalState, 'updatedAt'>>
+
+  const patchReader = useCallback(async (patch: ReaderPersistPatch) => {
     try {
-      const r = await readerStatePatch(rootId, relPath, patch, expectedUpdatedAtRef.current)
+      const r = await sourceStatePatch(src, patch, expectedUpdatedAtRef.current)
       if (r.ok && r.state) {
         expectedUpdatedAtRef.current = r.state.updatedAt
       } else if (r.conflict && r.state) {
         expectedUpdatedAtRef.current = r.state.updatedAt
-        const r2 = await readerStatePatch(rootId, relPath, patch, r.state.updatedAt)
+        const r2 = await sourceStatePatch(src, patch, r.state.updatedAt)
         if (r2.ok && r2.state) expectedUpdatedAtRef.current = r2.state.updatedAt
       }
     } catch { /* 写回失败静默：进度属可再生数据 */ }
-  }, [rootId, relPath])
+  }, [src])
 
-  /** 进度落盘（防抖 400ms；locator 与 pct 同一次写入，避免两次 patch 互相打架） */
-  const persist = useCallback((p: number, locator: string) => {
+  /** 待落盘载荷（400ms 合并）：external 的 cfi / fontScale 与 vault 的 pct/locator 共用一条闸门 */
+  const pendingPatchRef = useRef<ReaderPersistPatch>({})
+
+  /** 进度落盘（防抖 400ms；locator 与 pct / cfi 同一次写入，避免两次 patch 互相打架） */
+  const persist = useCallback((patch: ReaderPersistPatch) => {
     if (restoringRef.current) return
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch }
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current)
     persistTimerRef.current = setTimeout(() => {
       persistTimerRef.current = null
-      void patchReader(locator ? { pct: p, locator } : { pct: p })
+      const p = pendingPatchRef.current
+      pendingPatchRef.current = {}
+      if (Object.keys(p).length) void patchReader(p)
     }, 400)
   }, [patchReader])
 
   // 卸载时把最后一次防抖落盘立即冲掉（避免关书丢尾部进度）
   useEffect(() => () => {
     if (persistTimerRef.current) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null }
-  }, [])
+    const p = pendingPatchRef.current
+    pendingPatchRef.current = {}
+    if (Object.keys(p).length) void patchReader(p)
+  }, [patchReader])
 
   /**
    * 书签切换（2026-09-22；B-22 起点归一化 2026-10-08）：当前视口 = 当前 relocate 的 CFI，
@@ -494,6 +562,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
    * - 与 txt 一致：不写摘录、不进「导出为笔记」（书签只供快速跳转）。
    */
   const toggleBookmark = useCallback(() => {
+    if (!bookmarksEnabled) return
     const cfi = cfiRef.current
     if (!cfi) return
     const key = bookmarkCfiKey(cfi)
@@ -520,7 +589,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
     bkmRef.current = next
     setBookmarks(next)
     void patchReader({ bookmarks: next })
-  }, [patchReader])
+  }, [bookmarksEnabled, patchReader])
 
   /**
    * 右栏阅读侧栏 → 阅读器：删除一条书签（见 pdfEvents 的 KB_BOOKMARK_DELETE）。
@@ -528,9 +597,10 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
    *   覆盖写 —— 右栏直接改盘，内存里的旧数组会在用户下次加书签时把删掉的条目写回去（静默复活）。
    */
   useEffect(() => {
+    if (!bookmarksEnabled) return
     const onDel = (e: Event) => {
       const d = (e as CustomEvent).detail as { relPath?: string; id?: string } | undefined
-      if (!d?.id || d.relPath !== relPath) return
+      if (!d?.id || d.relPath !== vaultRelPath) return
       const next = bkmRef.current.filter((b) => b.id !== d.id)
       if (next.length === bkmRef.current.length) return
       bkmRef.current = next
@@ -539,7 +609,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
     }
     window.addEventListener(KB_BOOKMARK_DELETE, onDel)
     return () => window.removeEventListener(KB_BOOKMARK_DELETE, onDel)
-  }, [relPath, patchReader])
+  }, [bookmarksEnabled, vaultRelPath, patchReader])
 
   /** 应用书页样式（字号/纸色）。每个 section 加载后都要重挂一次 —— style 槽随文档走 */
   const applyStyles = useCallback(() => {
@@ -550,12 +620,13 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
 
   /** 状态广播（toc 整棵树只在首次/被请求时带 —— 每翻页重发是纯浪费） */
   const sendState = useCallback((withToc: boolean) => {
+    if (!vaultRelPath) return
     const view = viewRef.current
     if (!view) return
     try {
       window.dispatchEvent(new CustomEvent(KB_EPUB_STATE, {
         detail: {
-          relPath,
+          relPath: vaultRelPath,
           cfi: cfiRef.current,
           chapterLabel: chapterRef.current,
           chapterHref: '',
@@ -563,7 +634,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
         },
       }))
     } catch { /* 广播失败不影响阅读 */ }
-  }, [relPath])
+  }, [vaultRelPath])
 
   // ===== 缩放（仅固定版式 / cbz）=====
   /** 把当前缩放档写到 renderer 元素上。
@@ -635,19 +706,19 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
           cache.delete(oldest)
         }
         try {
-          window.dispatchEvent(new CustomEvent(KB_CBZ_THUMBS, { detail: { relPath, from: index, items: [url] } }))
+          window.dispatchEvent(new CustomEvent(KB_CBZ_THUMBS, { detail: { relPath: vaultRelPath, from: index, items: [url] } }))
         } catch { /* 广播失败不影响阅读 */ }
         await new Promise((r) => { setTimeout(r, 0) })   // 让出主线程
       }
     } finally { thumbBusyRef.current = false }
-  }, [makeThumb, relPath])
+  }, [makeThumb, vaultRelPath])
 
   /** 左栏网格的要图请求（只对固定版式生效；文本系没有「页图」这个概念） */
   useEffect(() => {
-    if (!isFixedLayoutBook) return
+    if (!isFixedLayoutBook || !vaultRelPath) return
     const onReq = (e: Event) => {
       const d = (e as CustomEvent).detail as { relPath?: string; from?: number; to?: number } | undefined
-      if (!d || d.relPath !== relPath) return
+      if (!d || d.relPath !== vaultRelPath) return
       const total = viewRef.current?.book?.sections?.length ?? 0
       const from = Math.max(0, Math.floor(Number(d.from) || 0))
       const to = Math.min(total - 1, Math.max(from, Math.floor(Number(d.to ?? d.from) || 0)))
@@ -660,13 +731,13 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
       }
       // 先把已缓存的回掉（不等生成）；未命中的排队，产出后逐条补发同 index 的回广播
       try {
-        window.dispatchEvent(new CustomEvent(KB_CBZ_THUMBS, { detail: { relPath, from, items } }))
+        window.dispatchEvent(new CustomEvent(KB_CBZ_THUMBS, { detail: { relPath: vaultRelPath, from, items } }))
       } catch { /* 同上 */ }
       void drainThumbs()
     }
     window.addEventListener(KB_CBZ_THUMB_REQ, onReq)
     return () => window.removeEventListener(KB_CBZ_THUMB_REQ, onReq)
-  }, [relPath, isFixedLayoutBook, drainThumbs])
+  }, [vaultRelPath, isFixedLayoutBook, drainThumbs])
 
   // ===== 打开书：读字节 → foliate 打开 → 恢复位置 → 发首帧状态 =====
   useEffect(() => {
@@ -679,6 +750,9 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
     setPct(0)
     setChapter('')
     setDeclinedBytes(0)
+    setToc([])
+    setChapterHref('')
+    setPageInfo(null)
     chapterRef.current = ''
     cfiRef.current = ''
     pctRef.current = 0
@@ -740,6 +814,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
       if (boundDocsRef.current.has(doc)) return
       boundDocsRef.current.add(doc)
       const onUp = () => {
+        if (!excerptsEnabled) return
         setTimeout(() => {
           const sel = doc.getSelection()
           if (!sel || sel.isCollapsed || sel.rangeCount !== 1) { setCapture(null); return }
@@ -761,7 +836,27 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
           })
         }, 0)
       }
-      const onKeyDown = (e: KeyboardEvent) => { if (handleKey(e)) e.preventDefault() }
+      /**
+       * 内容帧是**独立 window**：键事件不会冒泡到宿主 window，而 `useResizableSidebar`
+       * 的 Ctrl/Cmd+B 捕获监听只挂在宿主 window 上。这里把书页里的 Ctrl/Cmd+B 转发给父窗口，
+       * 否则「点进书页后按 Ctrl+B」会静默失效（书架里的 EPUB 不启用 Hook，转发也不会误触）。
+       */
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (isReaderWindow && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && e.key.toLowerCase() === 'b') {
+          e.preventDefault()
+          try {
+            window.dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'b',
+              ctrlKey: e.ctrlKey,
+              metaKey: e.metaKey,
+              bubbles: true,
+              cancelable: true,
+            }))
+          } catch { /* 转发失败不影响阅读 */ }
+          return
+        }
+        if (handleKey(e)) e.preventDefault()
+      }
 
       /**
        * 侧边点击翻页（与工具栏 / 键盘同一对 prev/next）。
@@ -841,12 +936,22 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
         //   `View` 本身没有 getContents —— 写成 `v.getContents()` 会在每次点击抛 TypeError。
         const hit = v.renderer.getContents().find((x) => x.index === index)?.overlayer?.hitTest({ x: e.clientX, y: e.clientY })
         if (hit?.[0]) return
-        const area = hostArea()
-        const zone = edgeZone()
         const x = hostPoint(e).x
         const rtl = doc.documentElement.dir === 'rtl'
-        if (x <= area.left + zone) { void (rtl ? v.next() : v.prev()); return }
-        if (x >= area.right - zone) void (rtl ? v.prev() : v.next())
+        if (isReaderWindow) {
+          // §14.4：单文件阅读器按**窗口宽度**三分（不是书页视口边缘）—— 侧栏收起后正文居中，
+          // 但左右 1/3 仍分别对应上一页 / 下一页；先换算到宿主坐标再比，与正文宽度解耦。
+          // ★ 只对 reader-window 生效：书架 / AI 教学里的阅读器可能只占主窗口一小块，
+          //   用整窗三分会把窄面板的中间也判成翻页区。
+          const winW = window.innerWidth
+          if (x <= winW / 3) { void (rtl ? v.next() : v.prev()); return }
+          if (x >= (winW * 2) / 3) void (rtl ? v.prev() : v.next())
+        } else {
+          const area = hostArea()
+          const zone = edgeZone()
+          if (x <= area.left + zone) { void (rtl ? v.next() : v.prev()); return }
+          if (x >= area.right - zone) void (rtl ? v.prev() : v.next())
+        }
       }
       /** 悬停热区给手型光标（样式在 buildStyles 的 after 槽，类在这里切换）+ 点亮宿主侧提示层 */
       const onMouseMove = (e: MouseEvent) => {
@@ -878,7 +983,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
      * - 空文本 / 失败静默清空自己那一份（宁可没有，也不拿上一章冒充）。
      */
     const scheduleReadingContext = (index: number, label: string) => {
-      if (isFixedLayoutBook) return
+      if (isExternal || isFixedLayoutBook) return
       const key = `${index}\u0000${label}`
       if (readingKeyRef.current === key) return
       readingKeyRef.current = key
@@ -893,13 +998,13 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
           const raw = String(body?.innerText ?? body?.textContent ?? '').trim()
           const text = clampReadingText(raw, READING_CONTEXT_LIMIT)
           if (!text.trim()) {
-            clearReadingContextOf(relPath)
+            clearReadingContextOf(vaultRelPath)
             return
           }
-          publishReadingContext({ relPath, kind: 'epub', ...(label ? { label } : {}), text })
+          publishReadingContext({ relPath: vaultRelPath, kind, ...(label ? { label } : {}), text })
         } catch {
           // 辅助上下文：提取失败静默（不影响阅读），清掉旧章节内容
-          clearReadingContextOf(relPath)
+          clearReadingContextOf(vaultRelPath)
         }
       }, 320)
     }
@@ -928,17 +1033,36 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
       setPct(nextPct)
       setPageCfi(cfiRef.current)
       setChapter(label)
+      if (isReaderWindow) {
+        setChapterHref(href)
+        // 底部「5 / 9」：分页渲染器暴露 page/pages（首尾各有一个虚拟页），
+        // 可见正文页 = pages − 2（upstream paginator 的 textPages 口径）；固定版式用 section。
+        const rr = view.renderer as unknown as { page?: number; pages?: number }
+        if (typeof rr?.page === 'number' && typeof rr?.pages === 'number' && rr.pages > 2) {
+          const total = Math.max(1, rr.pages - 2)
+          setPageInfo({ current: Math.min(total, Math.max(1, rr.page)), total })
+        } else if (d.section?.total) {
+          setPageInfo({ current: (d.section.current ?? 0) + 1, total: d.section.total })
+        } else {
+          setPageInfo(null)
+        }
+      }
       scheduleReadingContext(cur, label)
-      try {
-        window.dispatchEvent(new CustomEvent(KB_READER_STATE_CHANGED, { detail: { relPath, kind, pct: nextPct } }))
-      } catch { /* 广播失败不影响阅读 */ }
-      persist(nextPct, cfiRef.current)
-      // 左栏目录面板靠这个高亮当前章节；label 兜底（有些书目录项没有 href）
-      try {
-        window.dispatchEvent(new CustomEvent(KB_EPUB_STATE, {
-          detail: { relPath, cfi: cfiRef.current, chapterLabel: label, chapterHref: href },
-        }))
-      } catch { /* 同上 */ }
+      if (!isExternal) {
+        try {
+          window.dispatchEvent(new CustomEvent(KB_READER_STATE_CHANGED, { detail: { relPath: vaultRelPath, kind, pct: nextPct } }))
+        } catch { /* 广播失败不影响阅读 */ }
+        // 左栏目录面板靠这个高亮当前章节；label 兜底（有些书目录项没有 href）
+        try {
+          window.dispatchEvent(new CustomEvent(KB_EPUB_STATE, {
+            detail: { relPath: vaultRelPath, cfi: cfiRef.current, chapterLabel: label, chapterHref: href },
+          }))
+        } catch { /* 同上 */ }
+        persist({ pct: nextPct, ...(cfiRef.current ? { locator: cfiRef.current } : {}) })
+      } else {
+        // external 只有 cfi / fontScale / scrollTop（cfi 是唯一回跳载体）
+        if (cfiRef.current) persist({ cfi: cfiRef.current })
+      }
     }
 
     const onLoad = (e: Event) => {
@@ -996,7 +1120,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
 
     const onStateReq = (e: Event) => {
       const d = (e as CustomEvent).detail as { relPath?: string } | undefined
-      if (d?.relPath === relPath) sendState(true)
+      if (d?.relPath === vaultRelPath) sendState(true)
     }
 
     view.addEventListener('relocate', onRelocate)
@@ -1010,25 +1134,35 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
 
     void (async () => {
       try {
-        // 1) 书级记忆（进度 + 位置 + 字号 + 纸色）
-        const st = await readerStateGet(rootId, relPath)
+        // 1) 书级记忆（进度 + 位置 + 字号 + 纸色；external 只有 cfi / fontScale / scrollTop）
+        const st = await sourceStateGet(src)
         if (!alive) return
         let savedLocator = ''
         let savedPct = 0
-        if (st.ok && st.state) {
-          expectedUpdatedAtRef.current = st.state.updatedAt
-          savedPct = typeof st.state.pct === 'number' ? st.state.pct : 0
-          savedLocator = typeof st.state.locator === 'string' ? st.state.locator : ''
-          // 书签：只信带 cfi 的条目（schema 侧已按 kind 过滤过一轮，这里再挡一次脏数据 —— 老仓库
-          // 里可能有遗留的 txt 形条目，它们在本书点了只会静默不动）
-          const bk = Array.isArray(st.state.bookmarks) ? st.state.bookmarks.filter((b) => !!b && typeof b.cfi === 'string' && !!b.cfi) : []
-          setBookmarks(bk); bkmRef.current = bk
-          const fs = typeof st.state.fontScale === 'number' && st.state.fontScale >= 0.5 && st.state.fontScale <= 3 ? st.state.fontScale : 1
-          fontScaleRef.current = fs
-          setFontScale(fs)
-          const pp: ReaderPaper = st.state.paper === 'sepia' || st.state.paper === 'green' || st.state.paper === 'dark' ? st.state.paper : 'default'
-          paperRef.current = pp
-          setPaper(pp)
+        if (st) {
+          expectedUpdatedAtRef.current = st.updatedAt
+          if (isExternal) {
+            const ext = st as ReaderExternalState
+            savedLocator = typeof ext.cfi === 'string' ? ext.cfi : ''
+            const fs = typeof ext.fontScale === 'number' && ext.fontScale >= 0.5 && ext.fontScale <= 3 ? ext.fontScale : 1
+            fontScaleRef.current = fs
+            setFontScale(fs)
+            setBookmarks([]); bkmRef.current = []
+          } else {
+            const state = st as { pct?: number; locator?: string; bookmarks?: BookBookmark[]; fontScale?: number; paper?: ReaderPaper }
+            savedPct = typeof state.pct === 'number' ? state.pct : 0
+            savedLocator = typeof state.locator === 'string' ? state.locator : ''
+            // 书签：只信带 cfi 的条目（schema 侧已按 kind 过滤过一轮，这里再挡一次脏数据 —— 老仓库
+            // 里可能有遗留的 txt 形条目，它们在本书点了只会静默不动）
+            const bk = Array.isArray(state.bookmarks) ? state.bookmarks.filter((b) => !!b && typeof b.cfi === 'string' && !!b.cfi) : []
+            setBookmarks(bk); bkmRef.current = bk
+            const fs = typeof state.fontScale === 'number' && state.fontScale >= 0.5 && state.fontScale <= 3 ? state.fontScale : 1
+            fontScaleRef.current = fs
+            setFontScale(fs)
+            const pp: ReaderPaper = state.paper === 'sepia' || state.paper === 'green' || state.paper === 'dark' ? state.paper : 'default'
+            paperRef.current = pp
+            setPaper(pp)
+          }
         } else {
           expectedUpdatedAtRef.current = undefined
         }
@@ -1036,19 +1170,19 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
         // 1.5) 体积闸门（B-16）：先读**1 字节**只为拿总大小（handler 恒回 stat 出来的 size，
         //   读多少字节都一样），据此三档处置。放在这里而不是 readWholeBook 里，是因为「先问一句」
         //   必须在**整本进内存之前** —— 进去了再问就已经付过内存与时间了。
-        const sizeProbe = await workspaceReadRangeBytes(rootId, relPath, 0, 1)
+        const sizeProbe = await sourceReadRangeBytes(src, 0, 1)
         if (!alive) return
-        if (!sizeProbe) throw new Error('读取失败')
-        if ('error' in sizeProbe) throw new Error(sizeProbe.error || '读取失败')
-        const totalBytes = sizeProbe.size
+        if (!sizeProbe.ok) throw new Error(sizeProbe.error || '读取失败')
+        const totalBytes = sizeProbe.size ?? 0
         const tier = bookSizeTier(totalBytes)
         if (tier === 'refuse') throw new Error(tooBigText(totalBytes))
         if (tier === 'confirm') {
-          const key = `${rootId}/${relPath}`
+          // 同一本书确认过一次就不再问（external 用 fileKey，vault 用 rootId/relPath）
+          const key = srcKey
           if (bigOkKeyRef.current !== key) {
             const ok = await showGlobalConfirm({
               title: '打开这本大书？',
-              message: bigBookConfirmText(name, totalBytes),
+              message: bigBookConfirmText(displayName, totalBytes),
               confirmLabel: '仍要打开',
               cancelLabel: '取消',
             })
@@ -1056,7 +1190,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
             if (!ok) {
               // 停在 error 态 + 「仍要打开」（比踢回书架可逆）；不复位 bigOkKeyRef —— 重试时不该再问一遍
               setDeclinedBytes(totalBytes)
-              setLoadErr(bigBookDeclinedText(name, totalBytes))
+              setLoadErr(bigBookDeclinedText(displayName, totalBytes))
               setLoading(false)
               return
             }
@@ -1067,12 +1201,14 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
         // 2) 整本字节 → File。★ name 与 type 决定 foliate 选哪个解码器（view.js:13-21 的
         //    isCBZ / isFB2 / isFBZ 全是 endsWith 判定，**不看魔数**），故必须按真实格式给：
         //    否则裸 fb2 落到 UnsupportedTypeError、fbz 被当 EPUB 解包（zip 里无 container.xml）而炸。
-        const bytes = await readWholeBook(rootId, relPath, (loaded, total) => {
+        const bytes = await readWholeBook(src, (loaded, total) => {
           if (total > 0) setReadPct(Math.min(100, Math.round((loaded / total) * 100)))
         })
         if (!alive) return
         setPhase('open') // 字节读完 → 进入解包/排版阶段（阶段文字随之切换）
-        const fileName = `${name || 'book'}${bookExt ?? ''}`
+        const fileName = src.kind === 'external'
+          ? (src.name || `book${bookExt ?? ''}`) // 外部 meta.name 已带扩展名（避免 sample.epub.epub）
+          : `${displayName || 'book'}${bookExt ?? ''}`
         const file = new File([bytes], fileName, bookMime ? { type: bookMime } : undefined)
 
         // ★ 固定版式（cbz）默认**左右对开**（`fixed-layout.js:210-241` 的拼版），漫画要单页 ——
@@ -1090,6 +1226,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
 
         await view.open(target)
         if (!alive) return
+        setToc((view.book?.toc ?? []) as EpubTocItem[])
         // 缩放档只能设在 renderer 元素上：`fixed-layout.js:35/64-72` 认自身 `zoom` 属性，而
         // `view.js` 全程不转发它（全文无 zoom）。`view.renderer` 是**公开字段**（本文件另有三处
         // 直接用它调 getContents），故直接 setAttribute 即可，无需第 6 处 vendor patch。
@@ -1099,20 +1236,21 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
         readyRef.current = true
         setLoading(false)
 
-        // 3) 恢复位置：locator（CFI）优先，失败退化到 pct。★ foliate 的 goTo 内部吞异常
-        //    （resolveNavigation / renderer.goTo 各自 try-catch 后返回 undefined），
-        //    所以**判据是返回值**，不是 try/catch。
+        // 3) 恢复位置：locator（CFI）优先，失败退化到 pct（external 没有 pct，只有 cfi）。
+        //    ★ foliate 的 goTo 内部吞异常（resolveNavigation / renderer.goTo 各自 try-catch 后
+        //    返回 undefined），所以**判据是返回值**，不是 try/catch。
         let restored = false
         if (savedLocator) restored = !!(await view.goTo(savedLocator))
         if (!alive) return
-        if (!restored && savedPct > 0) {
+        if (!restored && !isExternal && savedPct > 0) {
           try { await view.goToFraction(savedPct / 100); restored = true } catch { /* 停在首屏 */ }
         }
         if (!alive) return
         if (!restored && pctRef.current === 0 && savedPct > 0) { pctRef.current = savedPct; setPct(savedPct) }
         applyStyles()
-        // 首帧状态带目录（左栏面板可能比阅读器挂得晚，它也会用 KB_EPUB_STATE_REQ 主动要一次）
-        sendState(true)
+        // 首帧状态带目录（左栏面板可能比阅读器挂得晚，它也会用 KB_EPUB_STATE_REQ 主动要一次）。
+        // external 没有书架左栏，跳过整条广播。
+        if (!isExternal) sendState(true)
         // 恢复完成后才解锁落盘（否则恢复过程中的 relocate 会把位置写花）
         requestAnimationFrame(() => { restoringRef.current = false })
       } catch (e) {
@@ -1150,28 +1288,28 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
       readingSeqRef.current += 1
       if (readingTimerRef.current) { clearTimeout(readingTimerRef.current); readingTimerRef.current = null }
       readingKeyRef.current = ''
-      clearReadingContextOf(relPath)
+      if (vaultRelPath) clearReadingContextOf(vaultRelPath)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootId, relPath, reloadKey])
+  }, [srcKey, reloadKey])
 
   /** 卸载 / 换文件：只清自己发布的那一份（别误清刚打开的另一份资料） */
-  useEffect(() => () => { clearReadingContextOf(relPath) }, [relPath])
+  useEffect(() => () => { if (vaultRelPath) clearReadingContextOf(vaultRelPath) }, [vaultRelPath])
 
-  // ===== 摘录列表：挂载/换书拉一次 + excerpt 广播刷新 =====
+  // ===== 摘录列表：挂载/换书拉一次 + excerpt 广播刷新（external 源整条链不参与）=====
   useEffect(() => {
     let alive = true
     setExcerpts([])
     setCapture(null)
-    if (!rootId) return
-    void excerptList(rootId, relPath).then((r) => {
+    if (!excerptsEnabled || src.kind !== 'vault') return () => { alive = false }
+    void excerptList(src.rootId, src.relPath).then((r) => {
       if (alive && r.ok) setExcerpts(r.excerpts ?? [])
     }).catch(() => { /* 摘录读取失败不阻塞阅读 */ })
     return () => { alive = false }
-  }, [rootId, relPath])
+  }, [srcKey, excerptsEnabled, src])
   useDataChanged('excerpt', () => {
-    if (!rootId) return
-    void excerptList(rootId, relPath).then((r) => {
+    if (!excerptsEnabled || src.kind !== 'vault') return
+    void excerptList(src.rootId, src.relPath).then((r) => {
       if (r.ok) setExcerpts(r.excerpts ?? [])
     }).catch(() => { /* 忽略 */ })
   })
@@ -1205,12 +1343,13 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
     for (const cfi of m.keys()) painted.add(cfi)
   }, [foliateExcerpts, excerpts])
 
-  // ===== 右栏摘录 / 左栏目录 → 跳 CFI =====
+  // ===== 右栏摘录 / 左栏目录 → 跳 CFI（仓库源；阅读器窗口的大纲直接走本地 jump）=====
   useEffect(() => {
+    if (!vaultRelPath) return
     const onGoto = (e: Event) => {
       const d = (e as CustomEvent).detail as { relPath?: string; cfi?: string } | undefined
       const view = viewRef.current
-      if (!d?.cfi || d.relPath !== relPath || !view) return
+      if (!d?.cfi || d.relPath !== vaultRelPath || !view) return
       void (async () => {
         // 同 3) 的判据：goTo 失败返回 falsy（内部已吞异常）
         const ok = await view.goTo(d.cfi as string)
@@ -1220,7 +1359,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
     }
     window.addEventListener(KB_EPUB_GOTO_CFI, onGoto)
     return () => window.removeEventListener(KB_EPUB_GOTO_CFI, onGoto)
-  }, [relPath])
+  }, [vaultRelPath])
 
   // ===== 字号 / 纸色（书级记忆）=====
   const changeFont = useCallback((delta: number) => {
@@ -1233,19 +1372,59 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
   }, [applyStyles, patchReader])
 
   const cyclePaper = useCallback(() => {
+    if (isExternal) return
     const order: ReaderPaper[] = ['default', 'sepia', 'green', 'dark']
     const next = order[(order.indexOf(paperRef.current) + 1) % order.length]
     paperRef.current = next
     setPaper(next)
     applyStyles()
     void patchReader({ paper: next })
-  }, [applyStyles, patchReader])
+  }, [applyStyles, isExternal, patchReader])
 
   const turn = useCallback((dir: -1 | 1) => {
     const view = viewRef.current
     if (!view) return
     void (dir < 0 ? view.prev() : view.next())
   }, [])
+
+  /**
+   * §14.4：侧栏收起后，书页视口两侧的 gutter 也要能翻页。
+   *
+   * 监听器挂在阅读器根节点、**不拦 iframe**：书页内部的点击仍由 foliate / bindDoc 处理；
+   * 根节点只会收到视口之外的 gutter（以及工具栏 / 大纲栏等 UI，逐个排除）。
+   * 判定区 = 窗口宽度三分：左 gutter → 上一页，右 gutter → 下一页。
+   * 无 state、无布局读写，纯事件判定，不引入每帧重渲染。
+   */
+  useEffect(() => {
+    if (!isReaderWindow) return
+    const root = rootRef.current
+    if (!root) return
+    const onGutterClick = (e: MouseEvent) => {
+      if (root.getAttribute('data-wb-state') !== 'ready') return
+      const t = e.target
+      if (!(t instanceof Element)) return
+      // 大纲栏（展开时占左 gutter）/ 顶部细栏 / 底部进度 / 控件与链接：不翻页
+      if (t.closest('[data-wb="epubOutlineRail"], [data-wb="epubReaderBar"], [data-wb="epubProgress"], button, a, input, textarea, select, [role="button"]')) return
+      // ★ 不需要再判「是否在书页矩形内」：iframe 是独立 document，内部点击不会冒泡到这里；
+      //   能进本处理器的宿主点击本来就只可能是 gutter / 信纸边（分页器在 epubHost 里留的白边）。
+      // 已有文字选择不翻页：内容帧是独立 window，宿主 document.getSelection() 看不到它。
+      // 同一趟顺手取书页方向：RTL 书左右 gutter 的上一页/下一页语义与 LTR 相反。
+      let rtl = false
+      try {
+        const contents = viewRef.current?.renderer?.getContents?.() ?? []
+        if (contents.some((c) => {
+          const s = c.doc?.getSelection?.()
+          return !!s && !s.isCollapsed
+        })) return
+        rtl = contents.some((c) => c.doc?.documentElement?.dir === 'rtl')
+      } catch { /* 取不到选择 / 方向就按 LTR 处理 */ }
+      const w = window.innerWidth
+      if (e.clientX < w / 3) turn(rtl ? 1 : -1)
+      else if (e.clientX > (w * 2) / 3) turn(rtl ? -1 : 1)
+    }
+    root.addEventListener('click', onGutterClick)
+    return () => root.removeEventListener('click', onGutterClick)
+  }, [isReaderWindow, turn])
 
   /**
    * 撤掉一条已经乐观画上去的 cfi（写盘失败回滚用）。
@@ -1261,12 +1440,12 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
 
   // ===== 划选 → 建摘录 =====
   const handleCreateExcerpt = useCallback((text: string, color: ExcerptColor, type: ExcerptType, note?: string) => {
-    if (!capture || !rootId) return
+    if (!capture || src.kind !== 'vault' || !excerptsEnabled) return
     const cfi = capture.cfi
     const chapter = chapterRef.current
     // 乐观上色：先画上，写盘失败再撤（摘录广播回来时会被同值覆盖，不会闪）
     annColorRef.current.set(cfi, color)
-    void excerptCreate(rootId, relPath, {
+    void excerptCreate(src.rootId, src.relPath, {
       kind,
       text,
       cfi,
@@ -1284,7 +1463,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
       showToast({ type: 'error', message: String((e as Error)?.message || e) })
     })
     setCapture(null)
-  }, [capture, rootId, relPath, kind, unpaintCfi])
+  }, [capture, src, excerptsEnabled, kind, unpaintCfi])
 
   const handleAsk = useCallback((t: string) => {
     window.dispatchEvent(new CustomEvent('ai-assistant:selection-action', { detail: { action: 'ask', text: t } }))
@@ -1300,8 +1479,9 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
 
   const deleteExcerpt = useCallback((e: ExcerptItem) => {
     setNotePop(null)
-    void excerptDelete(rootId, relPath, e.id).catch(() => { /* 忽略 */ })
-  }, [rootId, relPath])
+    if (src.kind !== 'vault') return
+    void excerptDelete(src.rootId, src.relPath, e.id).catch(() => { /* 忽略 */ })
+  }, [src])
 
   const paperStyle: CSSProperties = paper === 'sepia'
     ? { filter: 'sepia(0.32) brightness(0.97) saturate(0.92)' }
@@ -1312,6 +1492,229 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
         : {}
 
   const paperLabel = paper === 'sepia' ? '护眼' : paper === 'green' ? '绿纸' : paper === 'dark' ? '暗色' : '默认'
+
+  // ===== reader-window chrome（方案 §5.9 / §13.1）=====
+  const reduceMotion = useMemo(() => {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches } catch { return false }
+  }, [])
+  const outlineTransition = reduceMotion ? 'none' : 'transform 220ms var(--ease-kb, cubic-bezier(0.22, 0.68, 0.32, 1))'
+
+  /**
+   * 拖拽松手后的重排（`onCommit` 只在 pointerup / 双击复位触发，pointermove 里不做）。
+   * foliate 分页器的 ResizeObserver 会跟随宿主尺寸重排；这里再显式 `render()` 一次，
+   * 让最后一次宽度落定后的栏宽 / 页码（`#anchor` 仍钉在当前页）与外壳几何一致。
+   */
+  const relayoutAfterResize = useCallback(() => {
+    const renderer = viewRef.current?.renderer as unknown as { render?: () => void } | undefined
+    if (!renderer || typeof renderer.render !== 'function') return
+    try { renderer.render() } catch { /* 重排失败不影响阅读 */ }
+  }, [])
+
+  /**
+   * 大纲宽度 / 开合：**仅 reader-window 启用**（书架 / 知识库 / AI 教学保持固定 230、不抢 Ctrl+B）。
+   * 宽度持久化、拖拽、双击复位、Ctrl/Cmd+B 都由共享 hook 处理。
+   */
+  const {
+    open: outlineOpen,
+    setOpen: setOutlineOpen,
+    toggle: toggleOutline,
+    width: outlineWidth,
+    resizing: outlineResizing,
+    resizerProps: outlineResizerProps,
+  } = useResizableSidebar({
+    kind: 'epub',
+    defaultWidth: 230,
+    min: 180,
+    max: 340,
+    enabled: isReaderWindow,
+    onCommit: relayoutAfterResize,
+  })
+
+  // §14.5：阅读列舞台宽度。只在宽度实际变化时 setState（窗口 resize / 首次挂载）——
+  // 侧栏开合不改变舞台宽度，因此不会触发生效重排；拖边调宽也不改舞台宽度。
+  useEffect(() => {
+    if (!isReaderWindow) return
+    const el = stageRef.current
+    if (!el) return
+    const update = () => {
+      const w = el.getBoundingClientRect().width
+      setStageW((prev) => (Math.abs(prev - w) >= 0.5 ? w : prev))
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isReaderWindow])
+
+  /**
+   * 正文列几何（§14.5）：foliate 的 `--_max-inline-size` 是 720px，宿主一旦超过它就会切成
+   * 两栏，而两栏的**第一栏贴 iframe 左边**，视觉上整块书列偏左。这里把宿主宽度封顶在 720：
+   * 单栏、正文列 ≈ 0.86 × 720 ≈ 619（用户口径 620），且 body 在宿主内居中（实测）。
+   *
+   * 位置：宿主在舞台内居中；大纲展开且居中会让正文压到大纲时，按最小位移右移
+   * （用 foliate 单栏时每侧约 7.1% 的外边距估算正文左缘，只避让到「正文左缘 = 大纲右缘」）。
+   * 宽窗（≥ ~899）列宽与开合无关，开合只改 transform、不重新分页；只有窄窗放不下时才收缩。
+   */
+  const EPUB_COLUMN_MAX = 720
+  const EPUB_TEXT_INSET_RATIO = 0.071
+  const isFixedColumn = isReaderWindow && isFixedLayoutBook
+  const epubMaxCol = Math.min(EPUB_COLUMN_MAX, stageW)
+  const epubMaxCenteredLeft = Math.max(0, (stageW - epubMaxCol) / 2)
+  let epubColW = epubMaxCol
+  let epubCenteredLeft = epubMaxCenteredLeft
+  let epubShift = 0
+  if (isReaderWindow && outlineOpen) {
+    // 展开时：优先保住 720 列，只右移到「正文左缘贴大纲右缘」；窗口实在放不下才缩列宽。
+    // 1180：720 列可居中（shift 0）；900：仍保 720 列，右移约 89px；< ~899 才收缩。
+    const neededLeft = Math.max(0, outlineWidth - epubMaxCol * EPUB_TEXT_INSET_RATIO)
+    const openLeft = Math.max(epubMaxCenteredLeft, neededLeft)
+    if (openLeft + epubMaxCol <= stageW) {
+      epubShift = Math.max(0, openLeft - epubMaxCenteredLeft)
+    } else {
+      // 右缘贴窗口、正文左缘贴大纲右缘解出的最大列宽（只在窄窗 / 宽大纲时走到）
+      epubColW = Math.max(240, Math.min(epubMaxCol, (stageW - outlineWidth) / (1 - EPUB_TEXT_INSET_RATIO)))
+      epubCenteredLeft = Math.max(0, (stageW - epubColW) / 2)
+      const fittedLeft = Math.max(epubCenteredLeft, Math.max(0, outlineWidth - epubColW * EPUB_TEXT_INSET_RATIO))
+      epubShift = Math.max(0, fittedLeft - epubCenteredLeft)
+    }
+  }
+  /**
+   * 固定版式（cbz）：没有文本列，保持原「内容区 = 窗口 − 大纲、展开贴右」的 fill 行为，
+   * 不套 720 的阅读列上限（否则整页漫画在宽窗口被压小）。文字书走上面的居中列。
+   */
+  const epubContentStyle: CSSProperties = isFixedColumn
+    ? {
+        width: Math.max(240, stageW - outlineWidth),
+        left: outlineWidth / 2,
+        marginLeft: 0,
+        transform: `translateX(${outlineOpen ? outlineWidth / 2 : 0}px) translateZ(0)`,
+      }
+    : {
+        width: epubColW,
+        left: '50%',
+        marginLeft: -epubColW / 2,
+        transform: `translateX(${epubShift}px) translateZ(0)`,
+      }
+
+  /** `showOutline` 的初值 / 变化仍然生效（默认 true；显式 false 时收起） */
+  useEffect(() => {
+    if (isReaderWindow) setOutlineOpen(showOutline)
+  }, [isReaderWindow, showOutline, setOutlineOpen])
+
+  /** 阅读器窗口的大纲跳章：直接走本地 foliate（不走 KB_EPUB_GOTO_CFI 跨窗口广播） */
+  const jumpOutline = useCallback((item: EpubTocItem) => {
+    const view = viewRef.current
+    if (!view || !item.href) return
+    void view.goTo(item.href).then((ok) => {
+      if (!ok) showToast({ type: 'info', message: '该章节在当前书里已失效（书可能已改版）' })
+    }).catch(() => { /* goTo 内部已吞异常，这里只兜底 */ })
+  }, [])
+
+  const readerBar = (
+    <div data-wb="epubReaderBar" className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2 text-[12px] text-[var(--text-secondary)]">
+      <button
+        type="button"
+        onClick={toggleOutline}
+        aria-pressed={outlineOpen}
+        data-wb="epubOutlineToggle"
+        data-tip={outlineOpen ? '隐藏章节目录' : '显示章节目录'}
+        aria-label={outlineOpen ? '隐藏章节目录' : '显示章节目录'}
+        className={`grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors ${outlineOpen ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'}`}
+      >
+        <PanelLeft size={15} />
+      </button>
+      <span className="max-w-[30%] shrink-0 truncate text-[var(--text-primary)]" title={displayName}>{title}</span>
+      <div className="min-w-0 flex-1 text-center">
+        <span data-wb="epubChapter" className="inline-block max-w-full truncate align-middle text-[var(--text-tertiary)]">{chapter}</span>
+      </div>
+      {isFixedLayoutBook ? (
+        <button onClick={cycleZoom} data-wb="epubZoom" data-wb-zoom={zoomMode}
+          data-tip={zoomMode === 'fit-page' ? '适应整页（点击切换为适应宽度）' : '适应宽度（点击切换为适应整页）'}
+          aria-label={zoomMode === 'fit-page' ? '适应整页（点击切换为适应宽度）' : '适应宽度（点击切换为适应整页）'}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]">
+          {zoomMode === 'fit-page' ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
+      ) : (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <span className="px-1 text-[11px] text-[var(--text-tertiary)]" aria-hidden="true">Aa</span>
+          <button onClick={() => changeFont(-0.1)} data-tip="缩小字号" aria-label="缩小字号" data-wb="epubFontDec"
+            className="grid h-7 w-7 place-items-center rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"><Minus size={13} /></button>
+          <button onClick={() => changeFont(0.1)} data-tip="放大字号" aria-label="放大字号" data-wb="epubFontInc"
+            className="grid h-7 w-7 place-items-center rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"><Plus size={13} /></button>
+        </div>
+      )}
+    </div>
+  )
+
+  /** 底部 2px 进度条 + 当前章节内页码（`5 / 9`）；没有页信息时退回全书百分比 */
+  const readerProgress = (
+    <div data-wb="epubProgress" className="shrink-0">
+      <div className="relative h-[2px] w-full overflow-hidden bg-[var(--border-color)]/60">
+        <div className="h-full origin-left bg-[var(--accent)]" style={{ transform: `scaleX(${Math.min(1, Math.max(0, pct / 100))})` }} />
+      </div>
+      <div data-wb="epubPageInfo" className="flex h-6 items-center justify-center text-[10.5px] tabular-nums text-[var(--text-tertiary)]">
+        {pageInfo ? `${pageInfo.current} / ${pageInfo.total}` : `${pct}%`}
+      </div>
+    </div>
+  )
+
+  /**
+   * 渲染宿主**常驻 DOM，error 态也在**（见原注释）：foliate 要读宿主尺寸才能分页，
+   * 加载态只做**覆盖层**而不是替换内容。
+   */
+  const contentBody = (
+    <div className={`relative flex min-h-0 flex-col ${isReaderWindow ? 'h-full' : 'flex-1'}`} onMouseLeave={hideEdgeHints}>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={hostRef} data-wb="epubHost" className="min-h-0 flex-1 overflow-hidden" style={paperStyle} />
+        {/* 边缘翻页提示（宿主侧 overlay，`pointer-events:none` —— 热区不拦 mousedown，
+            从边缘起拖照样能选字）：形态 = 设置 `edgePageHint`，默认 B。鼠标进入该侧热区才淡入；
+            首/末页不提示（见 paintEdgeHint）。配色按书页底色注入，见 edgeHintVars。 */}
+        <div ref={hintLRef} className="kb-edge-hint l" data-v={hintStyle} data-wb="edgeHintL" style={edgeHintStyle}>
+          <div className="veil" />
+          <div className="edge" />
+          <div className="chip"><ChevronLeft size={15} /><span className="ct">上一页</span></div>
+        </div>
+        <div ref={hintRRef} className="kb-edge-hint r" data-v={hintStyle} data-wb="edgeHintR" style={edgeHintStyle}>
+          <div className="veil" />
+          <div className="edge" />
+          <div className="chip"><ChevronRight size={15} /><span className="ct">下一页</span></div>
+        </div>
+      </div>
+      {isReaderWindow && readerProgress}
+      {loadErr && (
+        /* error 态覆盖层（覆盖宿主而非替换它，理由见上）：大书被用户取消时（declinedBytes > 0）
+           多给一个「仍要打开」—— 它是**复跑装载流程**（reloadKey +1），不是另写一条装载路径。
+           底色不透明：底下的宿主虽然空着（装载没走到 open），也不该让它透出来。 */
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[var(--bg-primary)] px-6 text-center text-[12.5px] text-[var(--text-muted)]">
+          <div data-wb="epubLoadErr">{loadErr}</div>
+          {declinedBytes > 0 && (
+            <button data-wb="epubBigBookRetry"
+              onClick={() => {
+                bigOkKeyRef.current = srcKey // 已确认过 ⇒ 重跑时不再问第二遍
+                setReloadKey((k) => k + 1)
+              }}
+              className="kb-micro-pop inline-flex items-center gap-1 rounded border border-[var(--border-color)] px-2 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]">
+              仍要打开
+            </button>
+          )}
+        </div>
+      )}
+      {loading && !loadErr && (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2">
+          <Loader2 size={22} className="animate-spin text-[var(--accent)]" />
+          {/* 阶段 + 进度：延迟 250ms 才亮（小书不闪），但**必须亮** —— 一本 96MB 的书要等 2 秒，
+              没有文字时用户分不清「在加载」和「卡死了」。`data-wb=epubLoadPhase` 给探针做判据。 */}
+          {showPhase && (
+            <div data-wb="epubLoadPhase" className="text-[12px] text-[var(--text-muted)]">
+              {phase === 'read'
+                ? (readPct > 0 ? `正在读取 ${readPct}%` : '正在读取…')
+                : '正在解包排版…'}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
 
   const toolbar = (
     <div className="kb-fit kb-fit-pdfread kb-chrome-flat flex shrink-0 items-center gap-1.5 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2 py-1 text-[12px] text-[var(--text-secondary)]">
@@ -1324,7 +1727,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
           <div className="mx-1 h-4 w-px bg-[var(--border-color)]" />
         </>
       )}
-      <span className="max-w-[220px] truncate text-[var(--text-primary)]">{name}</span>
+      <span className="max-w-[220px] truncate text-[var(--text-primary)]">{displayName}</span>
       <span className="kb-l3 text-[var(--text-tertiary)]">{kind.toUpperCase()}</span>
       {/* data-wb 锚点：探针断言「目录跳转真的换了章」（无锚点时只能读整条 toolbar 文本） */}
       {chapter && <span data-wb="epubChapter" className="kb-l1 min-w-0 truncate text-[var(--text-tertiary)]">· {chapter}</span>}
@@ -1374,64 +1777,75 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
   )
 
   return (
-    <div data-wb="epubReader" data-reader-surface data-wb-state={loadErr ? 'error' : loading ? 'loading' : 'ready'}
+    <div ref={rootRef} data-wb="epubReader" data-reader-surface data-wb-state={loadErr ? 'error' : loading ? 'loading' : 'ready'}
       className="kb-theme-surface relative flex h-full min-h-0 flex-col">
-      {toolbar}
-      {/* 渲染宿主**常驻 DOM，error 态也在**：foliate 要读宿主尺寸才能分页，加载态只做**覆盖层**而不是替换内容。
-          ★ error 态同样不能卸载它 —— 装载 effect 第一步就是 `const host = hostRef.current; if (!host) return`，
-            宿主不在 ⇒ 「取消」后点「仍要打开」会**静默失效**（reloadKey 递增了、但没有宿主可挂载，
-            表象是按钮点了没反应；2026-09-22 由 probe-cbz-bigbook 的复跑断言抓到）。
-          `data-wb="epubHost"` = 帧内热区计算的锚（内容帧读它的 clientWidth 当可见阅读宽，见 bindDoc） */}
-      <div className="relative flex min-h-0 flex-1 flex-col" onMouseLeave={hideEdgeHints}>
-        <div ref={hostRef} data-wb="epubHost" className="min-h-0 flex-1 overflow-hidden" style={paperStyle} />
-        {/* 边缘翻页提示（宿主侧 overlay，`pointer-events:none` —— 热区不拦 mousedown，
-            从边缘起拖照样能选字）：形态 = 设置 `edgePageHint`，默认 B。鼠标进入该侧热区才淡入；
-            首/末页不提示（见 paintEdgeHint）。配色按书页底色注入，见 edgeHintVars。 */}
-        <div ref={hintLRef} className="kb-edge-hint l" data-v={hintStyle} data-wb="edgeHintL" style={edgeHintStyle}>
-          <div className="veil" />
-          <div className="edge" />
-          <div className="chip"><ChevronLeft size={15} /><span className="ct">上一页</span></div>
-        </div>
-        <div ref={hintRRef} className="kb-edge-hint r" data-v={hintStyle} data-wb="edgeHintR" style={edgeHintStyle}>
-          <div className="veil" />
-          <div className="edge" />
-          <div className="chip"><ChevronRight size={15} /><span className="ct">下一页</span></div>
-        </div>
-      </div>
-      {loadErr && (
-        /* error 态覆盖层（覆盖宿主而非替换它，理由见上）：大书被用户取消时（declinedBytes > 0）
-           多给一个「仍要打开」—— 它是**复跑装载流程**（reloadKey +1），不是另写一条装载路径。
-           底色不透明：底下的宿主虽然空着（装载没走到 open），也不该让它透出来。 */
-        <div className="absolute inset-x-0 bottom-0 top-[34px] z-10 flex flex-col items-center justify-center gap-3 bg-[var(--bg-primary)] px-6 text-center text-[12.5px] text-[var(--text-muted)]">
-          <div data-wb="epubLoadErr">{loadErr}</div>
-          {declinedBytes > 0 && (
-            <button data-wb="epubBigBookRetry"
-              onClick={() => {
-                bigOkKeyRef.current = `${rootId}/${relPath}` // 已确认过 ⇒ 重跑时不再问第二遍
-                setReloadKey((k) => k + 1)
-              }}
-              className="kb-micro-pop inline-flex items-center gap-1 rounded border border-[var(--border-color)] px-2 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]">
-              仍要打开
-            </button>
-          )}
-        </div>
-      )}
-      {loading && !loadErr && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 top-[34px] flex flex-col items-center justify-center gap-2">
-          <Loader2 size={22} className="animate-spin text-[var(--accent)]" />
-          {/* 阶段 + 进度：延迟 250ms 才亮（小书不闪），但**必须亮** —— 一本 96MB 的书要等 2 秒，
-              没有文字时用户分不清「在加载」和「卡死了」。`data-wb=epubLoadPhase` 给探针做判据。 */}
-          {showPhase && (
-            <div data-wb="epubLoadPhase" className="text-[12px] text-[var(--text-muted)]">
-              {phase === 'read'
-                ? (readPct > 0 ? `正在读取 ${readPct}%` : '正在读取…')
-                : '正在解包排版…'}
+      {isReaderWindow ? readerBar : toolbar}
+      {isReaderWindow ? (
+        /* 正文列几何（§14.5）：舞台 = 整行（量真实宽度）；书列封顶 720、居中；
+           大纲展开且会压到正文时按最小位移右移（只动 transform，宽度不随开合变化）。
+           大纲绝对定位在左、translateX(-100%) 滑出。宽度由共享 hook 持有，拖拽期间不加过渡。 */
+        <div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden">
+          <aside
+            data-wb="epubOutlineRail"
+            data-w={outlineWidth}
+            aria-hidden={!outlineOpen}
+            inert={!outlineOpen}
+            className={`absolute inset-y-0 left-0 z-20 border-r border-[var(--border-color)] bg-[var(--bg-secondary)] ${outlineOpen ? '' : 'pointer-events-none'}`}
+            style={{
+              width: outlineWidth,
+              // §14.1：常驻合成层 + 栏内 contain，收放只走 Composite（不 strict：iframe 有绝对定位子层）
+              transform: outlineOpen ? 'translateX(0) translateZ(0)' : 'translateX(-100%) translateZ(0)',
+              transition: outlineResizing ? 'none' : outlineTransition,
+              contain: 'layout paint',
+              backfaceVisibility: 'hidden',
+              WebkitBackfaceVisibility: 'hidden',
+            }}
+          >
+            <div data-wb="epubOutlineList" className="h-full overflow-y-auto py-1.5">
+              <EpubOutlineList
+                toc={toc}
+                activeHref={chapterHref}
+                activeLabel={chapter}
+                onJump={jumpOutline}
+                variant="reader"
+                pageMode={isFixedLayoutBook}
+                emptyText=""
+              />
             </div>
-          )}
+            {/* 拖拽手柄：5px，压在侧栏右缘外半格；仅 reader-window 且展开时存在 */}
+            {outlineOpen && (
+              <div
+                data-wb="epubOutlineResizer"
+                {...outlineResizerProps}
+                aria-hidden="true"
+                className="absolute right-0 top-0 z-30 h-full w-[5px] translate-x-1/2 select-none"
+                style={{ cursor: 'col-resize', touchAction: 'none' }}
+              />
+            )}
+          </aside>
+          <div
+            data-wb="epubContent"
+            data-w={Math.round(isFixedColumn ? Math.max(240, stageW - outlineWidth) : epubColW)}
+            className="absolute inset-y-0 overflow-hidden"
+            style={{
+              // §14.5：文字书列在舞台内居中（left 50% + 负半宽）；展开时按最小位移右移，
+              // 宽度只依赖 stageW / outlineWidth —— 宽窗开合只改 transform，不重新分页。
+              // 固定版式（cbz）走 epubContentStyle 的 fill 分支，保持原几何。
+              ...epubContentStyle,
+              // §14.1：书页 iframe 与大纲同帧收放；translateZ(0) 让 iframe 层跟随合成，
+              // contain 只作用于本动画容器（layout+paint），固定定位的摘录卡在容器外。
+              transition: outlineResizing ? 'none' : outlineTransition,
+              contain: 'layout paint',
+              backfaceVisibility: 'hidden',
+              WebkitBackfaceVisibility: 'hidden',
+            }}
+          >
+            {contentBody}
+          </div>
         </div>
-      )}
+      ) : contentBody}
 
-      {capture && (
+      {excerptsEnabled && capture && (
         <ExcerptCaptureBar
           rect={capture.rect}
           text={capture.text}
@@ -1443,7 +1857,7 @@ export function EpubReaderView({ rootId, relPath, name, backLabel, onBack }: Pro
       )}
 
       {/* 点已有高亮 → 极简回看卡（正文 → 摘录的回路；完整编辑仍在右栏阅读侧栏） */}
-      {notePop && (
+      {excerptsEnabled && notePop && (
         <div className="kb-pop origin-top fixed z-[60] w-[260px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)]/97 p-2 shadow-lg backdrop-blur"
           style={{ left: Math.min(Math.max(8, notePop.rect.left), Math.max(8, window.innerWidth - 268)), top: notePop.rect.top + notePop.rect.height + 8 }}>
           <div className="mb-1 flex items-center gap-1.5">

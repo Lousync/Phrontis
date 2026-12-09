@@ -55,10 +55,13 @@ interface Props {
   layoutKey?: number
   /** 右键菜单「文件格式」的落点（拍板 C2：⋮ 与右键菜单两处都有）；缺省则菜单不显示该组 */
   onFileType?: (ext: string) => void
+  /** 外部单文件阅读器：正文不属于 Vault —— 跳过 `[[` 补全 / AI 内联建议 / 图片粘贴落附件。
+   *  默认 false = 现有行为完全不变。 */
+  external?: boolean
 }
 
 export const NoteSurface = forwardRef<NoteSurfaceHandle, Props>(function NoteSurface(
-  { doc, onChange, mode, fontSize, editorOptions, onPasteImage, onDropImage, inlineSuggestEnabled, inlineSuggestAuto, onInlineSuggestBusy, onInlineSuggestPaused, onFileType, layoutKey },
+  { doc, onChange, mode, fontSize, editorOptions, onPasteImage, onDropImage, inlineSuggestEnabled, inlineSuggestAuto, onInlineSuggestBusy, onInlineSuggestPaused, onFileType, layoutKey, external = false },
   ref,
 ) {
   const monacoRef = useRef<MonacoPaneHandle | null>(null)
@@ -127,8 +130,9 @@ export const NoteSurface = forwardRef<NoteSurfaceHandle, Props>(function NoteSur
             ref={liveRef}
             content={doc.content}
             onChange={(v) => onChange(relPath, v)}
-            onPasteImage={onPasteImage}
-            onDropImage={onDropImage}
+            onPasteImage={external ? undefined : onPasteImage}
+            onDropImage={external ? undefined : onDropImage}
+            external={external}
             onCursorOffset={(off) => noteCursor('live', off)}
             initialCursorOffset={initialOffset}
             onContextMenu={(e) => openMenu(e.clientX, e.clientY)}
@@ -141,10 +145,11 @@ export const NoteSurface = forwardRef<NoteSurfaceHandle, Props>(function NoteSur
           onChange={onChange}
           fontSize={fontSize}
           editorOptions={editorOptions}
-          onPasteImage={onPasteImage}
-          onDropImage={onDropImage}
-          inlineSuggestEnabled={inlineSuggestEnabled}
-          inlineSuggestAuto={inlineSuggestAuto}
+          onPasteImage={external ? undefined : onPasteImage}
+          onDropImage={external ? undefined : onDropImage}
+          inlineSuggestEnabled={external ? false : inlineSuggestEnabled}
+          inlineSuggestAuto={external ? false : inlineSuggestAuto}
+          external={external}
           onInlineSuggestBusy={onInlineSuggestBusy}
           onInlineSuggestPaused={onInlineSuggestPaused}
           onCursorOffset={(off) => noteCursor('source', off)}

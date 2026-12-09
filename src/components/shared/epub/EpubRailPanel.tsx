@@ -6,6 +6,7 @@ import {
 } from '../pdf/pdfEvents'
 // 格式判据走真相源（与 EpubReaderView 同一条 import 路径）；本文件仍**不引入 foliate 引擎**。
 import { bookKindOf } from 'phrontis-core/kbStore/bookFormats'
+import { EpubOutlineList } from './EpubOutline'
 
 /** 缩略图格宽度（高由图片自身比例决定，见 TILE_H 的说明） */
 const TILE_W = 96
@@ -221,30 +222,11 @@ export function EpubRailPanel({ readerDoc }: {
     )
   }
 
-  const renderNodes = (items: EpubTocItem[], depth: number) => items.map((it, i) => {
-    const active = !!activeHref ? it.href === activeHref : (!!chapterLabel && it.label === chapterLabel && !it.subitems?.length)
-    return (
-      <div key={`${depth}-${i}-${it.href ?? it.label ?? ''}`}>
-        <button
-          onClick={() => jump(it)}
-          disabled={!it.href}
-          data-tip={it.href || it.label || ''} aria-label={it.href || it.label || ''}
-          className={`kb-item-in flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11.5px] leading-snug ${active ? 'bg-[var(--bg-hover)] text-[var(--accent)]' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'} disabled:opacity-50`}
-          style={{ paddingLeft: 6 + depth * 12 }}
-        >
-          <span className="min-w-0 flex-1 truncate">{it.label || '(未命名)'}</span>
-        </button>
-        {it.subitems?.length ? renderNodes(it.subitems, depth + 1) : null}
-      </div>
-    )
-  })
-
   return (
     <div data-wb="epubRailPanel" data-wb-state="ready" className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-auto py-1">
-        {toc.length === 0
-          ? <div className="px-3 py-2 text-[12px] text-[var(--text-muted)]">这本书没有目录</div>
-          : renderNodes(toc, 0)}
+        {/* 列表渲染与阅读器窗口的 230px 大纲共用一份（EpubOutline），这里只保留书架外壳 */}
+        <EpubOutlineList toc={toc} activeHref={activeHref} activeLabel={chapterLabel} onJump={jump} variant="rail" />
       </div>
     </div>
   )
